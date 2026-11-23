@@ -140,11 +140,14 @@ module salmon_global
   character(256) :: hsex_pdep_basis_read='none',hsex_pdep_basis_write='none'
   integer :: hsex_projection_max_states=0
   real(8) :: hsex_projection_capture_tol=1d-8
+  integer :: hsex_frozen_eigh_mib=0,hsex_frozen_reuse_mib=0
   integer :: hsex_screen_interval=0
   integer :: hsex_frozen_rank=0,hsex_frozen_qpoint(3)=[1,0,0]
   real(8) :: hsex_frozen_tol=1d-5
   character(1) :: yn_hsex_frozen_reference='n'
   character(1) :: yn_hsex_frozen_optical='n'
+  character(16) :: hsex_frozen_trace='fft'
+  integer :: hsex_frozen_trace_mib=0
   character(16) :: hsex_frozen_parallel='legacy',hsex_frozen_precondition='none'
   integer :: hsex_frozen_nproc_q=1
   character(16) :: hsex_frozen_window='none'

@@ -73,10 +73,12 @@ contains
   end subroutine
   subroutine frozen_full_w(n,mesh,qmesh,boxes,cutoff,cell,k,states,nv,ks,ke,icomm,rank,np, &
     first,nlocal,capacity,tol,eta,closure_tol,apply,w,status,velocity,density_gamma,gamma_tol,prepare,nproc_q, &
-    precondition,closure,window_kind,window_time,window_cache,initialize_window)
+    precondition,closure,window_kind,window_time,window_cache,initialize_window,eigh_limit,reuse_limit,trace_fft,trace_limit)
     use communication, only: comm_bcast,comm_summation,comm_get_max,comm_is_root
     use hsex_screen_math, only: screen_geometry,screen_finite,screen_sites,screen_assemble,screen_transform,screen_channels
-    use hsex_frozen_response, only: frozen_sources,frozen_solve,frozen_trace,s_frozen_solution,s_frozen_stats,frozen_background_rate
+    use hsex_frozen_response, only: frozen_sources,frozen_solve,frozen_trace,frozen_traces, &
+      s_frozen_solution,s_frozen_stats,frozen_background_rate,s_frozen_right_space,frozen_right_reset,frozen_right_bytes
+    use hsex_frozen_trace_fft, only: frozen_traces_fft
     use hsex_frozen_limit, only: frozen_optical_tensor,frozen_eta_limit,frozen_static_part
     use hsex_density_gamma, only: density_gamma_stencil,density_gamma_replace
     use hsex_longwave, only: longwave_cell
@@ -96,6 +98,20 @@ contains
     real(8),optional,intent(in) :: window_time
     type(s_frozen_window_cache),optional,intent(inout) :: window_cache
     logical,optional,intent(in) :: initialize_window
+    integer(8),optional,intent(in) :: eigh_limit
+    logical,optional,intent(in) :: trace_fft
+    integer(8),optional,intent(in) :: trace_limit
+    logical :: use_trace_fft
+    integer(8) :: solver_trace_limit
+    integer :: fft_calls,fft_threads,fft_min_tile,fft_max_tile
+    real(8) :: fft_mib
+    integer(8),optional,intent(in) :: reuse_limit
+    integer(8) :: solver_reuse_limit,reuse_counts(2),left_counts(2)
+    real(8) :: reuse_mib,pool_mib
+    integer :: pool_slots
+    integer(8) :: solver_eigh_limit
+    integer :: eigh_calls(2)
+    real(8) :: eigh_mib(2)
     integer :: filter,static_samples
     real(8) :: area,delta_norm,chi_error
     logical :: window_active,window_init
@@ -124,6 +140,10 @@ contains
     type(s_frozen_solution) :: solution
     type(s_frozen_stats) :: stats
     integer :: ng,nk,nq,na,code,iq,jq,mg,a,b,c,ig,jg,j,source,target,idx,unit_shift(3),coord(3),limits(3)
+    integer(8) :: legacy_fft_bytes
+    integer :: legacy_fft_threads,legacy_fft_tile
+    integer,allocatable :: legacy_trace_g(:,:)
+    complex(8),allocatable :: legacy_trace_values(:,:)
     integer :: command(2),request_code,owner,shift(3),ios,total_actions,basis(2),ia,ib,neta,nb
     integer,allocatable :: owners(:),ranges(:,:),local_ranges(:,:),lookup(:),order(:,:),sites(:,:)
     complex(8),allocatable :: buffer(:),answer(:),orbitals(:,:),ps(:,:),pt(:,:),vertices(:,:),u(:,:),v(:,:),coeff(:,:,:)
@@ -137,6 +157,13 @@ contains
     real(8) :: macro(3,3),background_rate
     complex(8),allocatable :: shifts(:)
     integer(8) :: started,finished,rate
+    use_trace_fft=.true.;solver_trace_limit=0_8
+    if(present(trace_fft))use_trace_fft=trace_fft
+    if(present(trace_limit))solver_trace_limit=trace_limit
+    solver_reuse_limit=0_8
+    if(present(reuse_limit))solver_reuse_limit=reuse_limit
+    solver_eigh_limit=0_8
+    if(present(eigh_limit))solver_eigh_limit=eigh_limit
     filter=0;area=0d0;window_init=.false.
     if(present(window_kind))filter=window_kind
     if(present(window_time))area=window_time
@@ -152,6 +179,9 @@ contains
     density_limit=.false.
     if(present(density_gamma))density_limit=density_gamma
     status=10;w=0d0;ng=product(n);nk=product(mesh);nq=product(qmesh);na=boxes**3;code=0
+    if(solver_trace_limit<0_8)code=1
+    if(solver_eigh_limit<0_8.or.solver_reuse_limit<0_8)code=1
+    if(solver_reuse_limit>0_8.and..not.present(prepare))code=1
     if(any(n<1).or.any(mesh<1).or.any(qmesh<1).or.boxes<1.or.capacity<1.or.nv<1)code=1
     if(.not.screen_finite([cutoff,tol,eta,closure_tol]).or..not.screen_finite(cell))code=1
     if(cutoff<=0d0.or.tol<=0d0.or.eta<=0d0.or.closure_tol<=0d0.or.closure_tol>=1d0)code=1
@@ -257,6 +287,8 @@ contains
     call system_clock(started,rate)
     if(comm_is_root(rank))write(*,'(a,a)')'HSEX_FROZEN_CLOSURE ',trim(static_closure)
     status=0;worst=0d0;total_actions=0;total_precondition=0;basis=0
+    eigh_calls=0;eigh_mib=0d0;reuse_counts=0_8;reuse_mib=0d0;left_counts=0_8;pool_mib=0d0;pool_slots=0
+    fft_calls=0;fft_threads=0;fft_mib=0d0;fft_min_tile=0;fft_max_tile=0
     if(present(prepare))then
       call parallel_response()
     else
@@ -366,22 +398,51 @@ contains
             status=22;exit qloop
           endif
           call frozen_solve(left_action,right_action,u,coeff(:,:,1),v,shifts,capacity,tol,solution,stats,code, &
-            extra_sources=coeff(:,:,2:),residual_bound=.true.,window_kind=filter_kind,window_time=filter_time)
+            extra_sources=coeff(:,:,2:),residual_bound=.true.,window_kind=filter_kind, &
+            window_time=filter_time,eigh_limit=solver_eigh_limit)
           if(code/=0)then
             write(*,'(a,4i8)')'HSEX_FROZEN_FULL_SOLVE_REJECT q/k/code/cap ',iq,source,code,capacity
             status=23;exit qloop
           endif
+          eigh_calls=eigh_calls+[stats%eigh_dc_calls,stats%eigh_qr_calls]
+          eigh_mib=max(eigh_mib,dble([stats%eigh_required_bytes,stats%eigh_cached_bytes])/1048576d0)
           worst=max(worst,maxval(solution%residual));total_actions=total_actions+stats%h_actions
           basis=max(basis,[stats%left_size,stats%right_size])
-          do ig=1,mg
-            call frozen_trace(solution,vertices(:,ig),flat,code)
+          if(use_trace_fft)then
+            allocate(legacy_trace_g(3,mg),legacy_trace_values(neta*mg,mg),stat=code)
             if(code/=0)then
               status=24;exit qloop
             endif
-            do j=1,mg
-              blocks(iq)%chi(ig,j,:)=blocks(iq)%chi(ig,j,:)+flat(neta*(j-1)+1:neta*j)
+            legacy_trace_g=blocks(iq)%g+spread(shift,2,mg)
+            call frozen_traces_fft(solution,n,legacy_trace_g,legacy_trace_values,code, &
+              solver_trace_limit,legacy_fft_bytes,legacy_fft_threads,legacy_fft_tile)
+            if(code/=0)then
+              status=24;exit qloop
+            endif
+            do ig=1,mg
+              do j=1,mg
+                blocks(iq)%chi(ig,j,:)=blocks(iq)%chi(ig,j,:)+ &
+                  legacy_trace_values(neta*(j-1)+1:neta*j,ig)
+              enddo
             enddo
-          enddo
+            fft_calls=fft_calls+1;fft_threads=max(fft_threads,legacy_fft_threads)
+            if(legacy_fft_tile>0)then
+              if(fft_min_tile==0)fft_min_tile=legacy_fft_tile
+              fft_min_tile=min(fft_min_tile,legacy_fft_tile);fft_max_tile=max(fft_max_tile,legacy_fft_tile)
+            endif
+            fft_mib=max(fft_mib,dble(legacy_fft_bytes)/1048576d0)
+            deallocate(legacy_trace_g,legacy_trace_values)
+          else
+            do ig=1,mg
+              call frozen_trace(solution,vertices(:,ig),flat,code)
+              if(code/=0)then
+                status=24;exit qloop
+              endif
+              do j=1,mg
+                blocks(iq)%chi(ig,j,:)=blocks(iq)%chi(ig,j,:)+flat(neta*(j-1)+1:neta*j)
+              enddo
+            enddo
+          endif
           write(*,'(a,4i7,es16.7)')'HSEX_FROZEN_FULL_PAIR q/k/G/actions/residual ',iq,source,mg,stats%h_actions,worst
           flush(output_unit)
         enddo
@@ -611,6 +672,15 @@ contains
     if(comm_is_root(rank))then
       write(*,'(a,es18.8)')'HSEX_FROZEN_PEAK_RSS_MIB rankmax ',max_rss(1)
       write(*,'(a,i12)')'HSEX_FROZEN_PRECONDITION_ACTIONS ',total_precondition
+      write(*,'(a,2i10,3es18.8)')'HSEX_FROZEN_EIGH dc/qr/query_max_MiB/cache_max_MiB/budget_MiB ', &
+        eigh_calls,eigh_mib,dble(solver_eigh_limit)/1048576d0
+      write(*,'(a,2i12,2es18.8)')'HSEX_FROZEN_REUSE hits/stores/max_MiB/budget_MiB ', &
+        reuse_counts,reuse_mib,dble(solver_reuse_limit)/1048576d0
+      write(*,'(a,3i12,2es18.8)')'HSEX_FROZEN_K_CACHE left_hits/stores/slots/max_MiB/budget_MiB ', &
+        left_counts,pool_slots,pool_mib,dble(solver_reuse_limit)/1048576d0
+      write(*,'(a,2i12,2es18.8)')'HSEX_FROZEN_TRACE_FFT calls/threads/scratch_MiB/budget_MiB ', &
+        fft_calls,fft_threads,fft_mib,dble(solver_trace_limit)/1048576d0
+      write(*,'(a,2i12)')'HSEX_FROZEN_TRACE_TILE min/max ',fft_min_tile,fft_max_tile
       if(density_limit)then
         write(*,'(a)')'HSEX_FROZEN_DENSITY_LIMIT_PASS finite-q density eta limit and q2 Gamma cell'
       else if(present(velocity))then
@@ -667,11 +737,38 @@ contains
     subroutine parallel_response()
       implicit none
       integer :: qb,kb,worker,kworkers,qi,sx,tx,myq,mysource,mytarget,mm,co(3),uu(3),ii,jj,kk,gg,ss
-      integer :: local_stats(4),sent_stats(4)
-      real(8) :: local_worst,sent_worst,reference_rate
+      integer :: local_stats(14),sent_stats(14),left_slots,left_slot,slot
+      integer,allocatable :: left_keys(:)
+      integer(8),allocatable :: left_age(:)
+      integer(8) :: slot_bytes,left_budget,right_budget,tick,live_bytes,trace_bytes
+      type(s_frozen_right_space),allocatable,target :: left_spaces(:)
+      type(s_frozen_right_space),target :: left_fallback
+      type(s_frozen_right_space),pointer :: left_selected
+      real(8) :: local_pool_mib,sent_pool_mib,local_trace_mib,sent_trace_mib
+      integer,allocatable :: trace_g(:,:)
+      type(s_frozen_right_space) :: right_space
+      real(8) :: local_worst,sent_worst,reference_rate,local_eigh(2),sent_eigh(2),local_reuse_mib,sent_reuse_mib
       real(8),allocatable :: pair_error(:),sent_error(:),response_error(:)
-      complex(8),allocatable :: payload(:),pair_chi(:,:,:),href(:,:)
+      complex(8),allocatable :: payload(:),pair_values(:,:),href(:,:)
       kworkers=np/qworkers
+      ! Reserve one full-size slot for the existing source-k space. Remaining
+      ! slots form a bounded target-k LRU pool local to this W invocation.
+      slot_bytes=2_8*int(ng,8)*min(capacity,ng)*(storage_size((0d0,0d0))/8)+ &
+        int(min(capacity,ng),8)*(storage_size(0d0)/8)
+      left_slots=int(min(int(nk,8),max(0_8,solver_reuse_limit/slot_bytes-1_8)))
+      left_budget=0_8;right_budget=solver_reuse_limit;tick=0_8
+      if(left_slots>0)then
+        allocate(left_spaces(left_slots),left_keys(left_slots),left_age(left_slots),stat=code)
+        if(code/=0)then
+          if(allocated(left_spaces))deallocate(left_spaces)
+          if(allocated(left_keys))deallocate(left_keys)
+          if(allocated(left_age))deallocate(left_age)
+          left_slots=0
+        else
+          left_keys=0;left_age=0_8;left_budget=slot_bytes;right_budget=slot_bytes
+        endif
+      endif
+      code=0;left_selected=>left_fallback
       if(window_active)then
         allocate(pair_error(neta),sent_error(neta),stat=code)
         call comm_get_max(code,icomm)
@@ -729,8 +826,9 @@ contains
           status=20;return
         endif
       enddo
-      do qb=1,nq,qworkers
-        do kb=1,nk,kworkers
+      do kb=1,nk,kworkers
+        call frozen_right_reset(right_space)
+        do qb=1,nq,qworkers
           myq=0;mysource=0;mytarget=0
           do worker=0,np-1
             qi=qb+worker/kworkers;sx=kb+mod(worker,kworkers)
@@ -752,8 +850,21 @@ contains
               pt=orbitals;myq=qi;mysource=sx;mytarget=tx
             endif
           enddo
-          local_stats=0;local_worst=0d0;code=0
+          local_stats=0;local_worst=0d0;local_eigh=0d0;local_reuse_mib=0d0;local_pool_mib=0d0;local_trace_mib=0d0;code=0
           if(myq>0)then
+            left_selected=>left_fallback
+            if(left_slots>0)then
+              left_slot=0
+              do slot=1,left_slots
+                if(left_keys(slot)==mytarget)then
+                  left_slot=slot;exit
+                endif
+              enddo
+              if(left_slot==0)left_slot=minloc(left_age,dim=1)
+              if(left_keys(left_slot)/=mytarget)call frozen_right_reset(left_spaces(left_slot))
+              tick=tick+1_8;left_keys(left_slot)=mytarget;left_age(left_slot)=tick
+              left_selected=>left_spaces(left_slot)
+            endif
             source=mysource;target=mytarget;mm=size(blocks(myq)%g,2)
             if(window_init)then
               allocate(href(ng,nv),stat=code)
@@ -771,7 +882,7 @@ contains
                 deallocate(href)
               endif
             endif
-            if(code==0)allocate(vertices(ng,mm),flat(neta*mm),pair_chi(mm,mm,neta),stat=code)
+            if(code==0)allocate(vertices(ng,mm),pair_values(neta*mm,mm),stat=code)
             if(code==0)then
               q=dble(sites(:,myq))/qmesh
               uu=nint(frac(:,source)+q-frac(:,target))
@@ -789,15 +900,29 @@ contains
                   call frozen_solve(left_action,right_action,u,coeff(:,:,1),v,shifts,capacity,tol,solution,stats,code, &
                     extra_sources=coeff(:,:,2:),residual_bound=.true., &
                     precondition_left=left_precondition,precondition_right=right_precondition,new_vectors_only=.true., &
-                    window_kind=filter_kind,window_time=filter_time)
+                    window_kind=filter_kind,window_time=filter_time,eigh_limit=solver_eigh_limit, &
+                    right_space=right_space,right_key=mysource,right_limit=right_budget, &
+                    left_space=left_selected,left_key=mytarget,left_limit=left_budget)
                 else
                   call frozen_solve(left_action,right_action,u,coeff(:,:,1),v,shifts,capacity,tol,solution,stats,code, &
                     extra_sources=coeff(:,:,2:),residual_bound=.true.,new_vectors_only=.true., &
-                    window_kind=filter_kind,window_time=filter_time)
+                    window_kind=filter_kind,window_time=filter_time,eigh_limit=solver_eigh_limit, &
+                    right_space=right_space,right_key=mysource,right_limit=right_budget, &
+                    left_space=left_selected,left_key=mytarget,left_limit=left_budget)
                 endif
               endif
               if(code==0)then
-                local_stats=[stats%left_size,stats%right_size,stats%h_actions,stats%precondition_actions]
+                local_stats=[stats%left_size,stats%right_size,stats%h_actions,stats%precondition_actions, &
+                  stats%eigh_dc_calls,stats%eigh_qr_calls,stats%right_reuse_hits,stats%right_reuse_stores, &
+                  stats%left_reuse_hits,stats%left_reuse_stores,left_slots,0,0,0]
+                local_reuse_mib=dble(stats%right_reuse_bytes)/1048576d0
+                live_bytes=frozen_right_bytes(right_space)
+                do slot=1,left_slots
+                  live_bytes=live_bytes+frozen_right_bytes(left_spaces(slot))
+                enddo
+                if(live_bytes>solver_reuse_limit)code=1
+                local_pool_mib=dble(live_bytes)/1048576d0
+                local_eigh=dble([stats%eigh_required_bytes,stats%eigh_cached_bytes])/1048576d0
                 if(window_init)local_stats(3)=local_stats(3)+nv
                 local_worst=maxval(solution%residual)
                 if(window_active)then
@@ -815,13 +940,23 @@ contains
                     deallocate(response_error)
                   endif
                 endif
-                do gg=1,mm
-                  call frozen_trace(solution,vertices(:,gg),flat,ss)
-                  code=max(code,ss)
-                  do jj=1,mm
-                    pair_chi(gg,jj,:)=flat(neta*(jj-1)+1:neta*jj)
-                  enddo
-                enddo
+                if(use_trace_fft)then
+                  allocate(trace_g(3,mm),stat=ss)
+                  if(ss==0)then
+                    do gg=1,mm
+                      trace_g(:,gg)=blocks(myq)%g(:,gg)+uu
+                    enddo
+                    call frozen_traces_fft(solution,n,trace_g,pair_values,ss,solver_trace_limit, &
+                      trace_bytes,local_stats(13),local_stats(14))
+                    if(ss==0)then
+                      local_stats(12)=1;local_trace_mib=dble(trace_bytes)/1048576d0
+                    endif
+                    deallocate(trace_g)
+                  endif
+                else
+                  call frozen_traces(solution,vertices,pair_values,ss)
+                endif
+                code=max(code,ss)
               endif
             endif
           endif
@@ -839,22 +974,44 @@ contains
             if(code/=0)then
               status=20;return
             endif
-            if(rank==worker)payload=reshape(pair_chi,[mm*mm*neta])
+            if(rank==worker)payload=reshape(pair_values,[mm*mm*neta])
             call comm_bcast(payload,icomm,worker)
             if(window_active)then
               if(rank==worker)sent_error=pair_error
               call comm_bcast(sent_error,icomm,worker)
             endif
             if(rank==worker)then
-              sent_stats=local_stats;sent_worst=local_worst
+              sent_stats=local_stats;sent_worst=local_worst;sent_eigh=local_eigh;sent_reuse_mib=local_reuse_mib
+              sent_pool_mib=local_pool_mib;sent_trace_mib=local_trace_mib
             endif
             call comm_bcast(sent_stats,icomm,worker)
             call comm_bcast(sent_worst,icomm,worker)
+            call comm_bcast(sent_eigh,icomm,worker)
+            call comm_bcast(sent_reuse_mib,icomm,worker)
+            call comm_bcast(sent_pool_mib,icomm,worker)
+            call comm_bcast(sent_trace_mib,icomm,worker)
             if(comm_is_root(rank))then
-              blocks(qi)%chi=blocks(qi)%chi+reshape(payload,[mm,mm,neta])
+              do jj=1,mm
+                do c=1,neta
+                  do gg=1,mm
+                    ss=(gg-1)*neta*mm+(jj-1)*neta+c
+                    blocks(qi)%chi(gg,jj,c)=blocks(qi)%chi(gg,jj,c)+payload(ss)
+                  enddo
+                enddo
+              enddo
               if(window_active)blocks(qi)%error=blocks(qi)%error+sent_error
               basis=max(basis,sent_stats(:2));total_actions=total_actions+sent_stats(3)
               total_precondition=total_precondition+sent_stats(4)
+              eigh_calls=eigh_calls+sent_stats(5:6);eigh_mib=max(eigh_mib,sent_eigh)
+              reuse_counts=reuse_counts+int(sent_stats(7:8),8);reuse_mib=max(reuse_mib,sent_reuse_mib)
+              left_counts=left_counts+int(sent_stats(9:10),8)
+              pool_slots=max(pool_slots,sent_stats(11));pool_mib=max(pool_mib,sent_pool_mib)
+              fft_calls=fft_calls+sent_stats(12);fft_threads=max(fft_threads,sent_stats(13))
+              if(sent_stats(14)>0)then
+                if(fft_min_tile==0)fft_min_tile=sent_stats(14)
+                fft_min_tile=min(fft_min_tile,sent_stats(14));fft_max_tile=max(fft_max_tile,sent_stats(14))
+              endif
+              fft_mib=max(fft_mib,sent_trace_mib)
               worst=max(worst,sent_worst)
               if(window_active)then
                 write(*,'(a,5i7,es16.7)')'HSEX_FROZEN_WINDOW_PAIR q/k/rank/G/actions/error_bound ', &
@@ -867,9 +1024,10 @@ contains
             endif
             deallocate(payload)
           enddo
-          if(allocated(vertices))deallocate(vertices,flat,pair_chi)
+          if(allocated(vertices))deallocate(vertices,pair_values)
         enddo
       enddo
+      call frozen_right_reset(right_space)
     end subroutine
     subroutine request()
       implicit none

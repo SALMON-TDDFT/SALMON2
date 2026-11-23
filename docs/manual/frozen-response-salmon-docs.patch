@@ -1,8 +1,8 @@
 diff --git a/source/input_keyword_list.rst b/source/input_keyword_list.rst
-index b37816c..cd35893 100644
+index b37816c..9fb8f38 100644
 --- a/source/input_keyword_list.rst
 +++ b/source/input_keyword_list.rst
-@@ -795,6 +795,282 @@ character, default='none'
+@@ -795,6 +795,374 @@ character, default='none'
     |
     | To use libxc libraries, ``--enable-libxc`` option must be added in excecuting configure. The available option of the exchange-correlation functionals are listed in the LibXC website. [See https://libxc.gitlab.io/functionals/]
  
@@ -22,6 +22,31 @@ index b37816c..cd35893 100644
 +   | Static reciprocity/Hermiticity defects and eta dependence are checked against ``hsex_w_eta_tol`` before adoption.
 +   | By default the insulating head uses the shortest finite-q shell; see ``yn_hsex_frozen_optical`` for the opt-in stationary insulating limit. Metallic Drude limits remain unsupported.
 +   | A failed convergence or consistency check preserves the current W and stops the run.
++
++.. _hsex_screen_step:
++
++hsex_screen_step
++^^^^^^^^^^^^^^^^
++
++[Trial, development HSEX extension] integer, default=0
++
++   | Absolute first RT step for a configured screening update;0 leaves updates unscheduled.
++   | With repeated updates, events occur at first + m*interval, starting at m=0.
++   | Expressed in integer RT steps, not the selected time units.
++
++.. _hsex_screen_interval:
++
++hsex_screen_interval
++^^^^^^^^^^^^^^^^^^^^
++
++[Trial, development HSEX extension] integer, default=0
++
++   | Nonnegative repeat interval in integer RT steps;0 selects only the event at ``hsex_screen_step``.
++   | Positive intervals require enabled W updates, a positive first step and no external probe-W replacement.
++   | Independent of ``hsex_frozen_window_time``, which controls the auxiliary response window in selected time units.
++   | For dt=0.00125 fs,100 steps means0.125 fs, approximately T/10 for3.4 eV; compare50 steps at fixed window.
++   | The user selects and validates cadence for their system/pulse; period fractions are examples, not automatic acceptance rules.
++   | W is replaced at discrete endpoints; finite response windows do not interpolate W between events.
 +
 +.. _hsex_frozen_rank:
 +
@@ -159,6 +184,73 @@ index b37816c..cd35893 100644
 +   | Requires full frozen W and positive response rank; excludes stationary optical closure.
 +   | Preserves the occupied RT orbital count, with no density/eigenstate or thermal projection.
 +   | Compare fixed and updated W using a common equilibrium W prepared with these same eta/closure rules.
++
++.. _hsex_frozen_eigh_mib:
++
++hsex_frozen_eigh_mib
++^^^^^^^^^^^^^^^^^^^^
++
++[Trial, development HSEX extension] integer, default=0
++
++   | Per-MPI-rank allowance in MiB for cached local divide-and-conquer eigensolver workspace, not total SALMON memory.
++   | 0 preserves low-memory ZHEEV; a positive value permits ZHEEVD for projected order>=64 if queried work fits.
++   | Actual allocation is the queried size. Reuse within a solve; release before growth, with QR on excess space/allocation failure.
++   | Actual LAPACK failure or nonfinite/non-Hermitian data reject the response; no tolerance or physical model is relaxed.
++   | Choose from the job memory limit, ranks per node, existing allocations and headroom; no positive machine-independent default.
++   | Current full frozen-W workers run one solve per rank; concurrent future solvers must share/divide the rank allowance.
++   | HSEX_FROZEN_EIGH reports DC/QR counts and maximum queried/cached workspace plus the configured allowance.
++   | Requires full frozen W without the stationary optical closure.
++
++.. _hsex_frozen_trace:
++
++hsex_frozen_trace
++^^^^^^^^^^^^^^^^^
++
++[Trial, development HSEX extension] character, default='fft'
++
++   | 'fft' selects exact finite-grid plane-wave Fourier contraction; 'blas' selects the previous generic trace.
++   | Used by full frozen W in both legacy and pair MPI layouts; other screening methods are unaffected.
++   | Includes existing G+fold shifts, unnormalized FFTW BACKWARD and the same N^H C contraction.
++   | No extra normalization, rank truncation, changed source channels or physical approximation.
++   | Outer OMP over basis-pair tiles; disjoint plans/buffers, serial planning/destruction, BLAS scope restoration.
++   | Generic vertices still use BLAS. FFT is default for many-G workloads; 'blas' is an explicit comparison option.
++
++.. _hsex_frozen_trace_mib:
++
++hsex_frozen_trace_mib
++^^^^^^^^^^^^^^^^^^^^^
++
++[Trial, development HSEX extension] integer, default=0
++
++   | 0 automatically allocates dimension-sized buffers. A positive value sets a per-rank complex scratch ceiling in MiB.
++   | Covers all workers' density/probe tiles and accumulated results; metadata/FFTW internal storage excluded.
++   | Separate from retained k-space/eigensolver allowances and total process RSS; select from job memory and headroom.
++   | Positive ceilings shrink tile width from maximum128, preserving workers selected from the original tile count.
++   | A ceiling below one pair plus fixed accumulator per worker, or failed allocation/planning, rejects response.
++   | HSEX_FROZEN_TRACE_TILE reports minimum/maximum selected tile capacity.
++   | Automatic0 has no fixed machine-independent ceiling; use a positive job-specific value when needed.
++   | Sequential OpenBLAS uses one worker for safe concurrent-call handling. Active nested OMP entry is rejected.
++   | HSEX_FROZEN_TRACE_FFT reports call count, maximum active threads, explicit scratch and configured MiB.
++
++.. _hsex_frozen_reuse_mib:
++
++hsex_frozen_reuse_mib
++^^^^^^^^^^^^^^^^^^^^^
++
++[Trial, development HSEX extension] integer, default=0
++
++   | Per-MPI-rank retained source-k response-array allowance in MiB; 0 disables retention.
++   | Requires full frozen W with pair MPI workers. Reuse only within one W calculation and one source k.
++   | Retains physical right basis, H times basis, eigenvalues and error metrics. New directions extend the space.
++   | Existing error certificates and tolerances are unchanged. No reuse across time or separate W calls.
++   | Frozen snapshot/k ownership guarantees unchanged H; an additional one-vector H check is diagnostic only.
++   | Nonfinite/inconsistent data reject the solve; excess memory or allocation failure skips retention.
++   | Separate from hsex_frozen_eigh_mib and total process RSS. Select using job limits and memory headroom.
++   | One full-capacity source slot is reserved; remaining capacity holds target-k left spaces in a local LRU pool.
++   | Fewer than two full slots or failed metadata allocation preserves source-only reuse. No global-k-sized cache table.
++   | The allowance is shared by all retained source/target arrays, not granted separately to each side.
++   | Left bases/eigensystems/norm and H-defect metrics are reused; new directions extend them under the same certificate.
++   | HSEX_FROZEN_REUSE reports source hits/stores. HSEX_FROZEN_K_CACHE reports target hits/stores/slots and combined MiB.
 +
 +.. _hsex_frozen_window:
 +

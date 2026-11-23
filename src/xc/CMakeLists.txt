@@ -51,7 +51,9 @@ if(USE_HSE)
     hsex_response_symmetry.f90
     hsex_reduced_q.f90
     hsex_frozen_window.f90
+    hsex_frozen_eigh.f90
     hsex_frozen_response.f90
+    hsex_frozen_trace_fft.f90
     hsex_coherent_optical.f90
     hsex_coherent_adapter.f90
     hsex_frozen_limit.f90

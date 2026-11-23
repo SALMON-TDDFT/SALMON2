@@ -44,7 +44,8 @@ contains
     use salmon_global, only: nelec,num_kgrid,hsex_w_qgrid,hsex_w_eta,hsex_frozen_rank,hsex_frozen_tol, &
       hsex_frozen_qpoint,yn_hsex_frozen_reference,hsex_w_cutoff,hsex_w_eta_tol,hsex_w_head_tol, &
       yn_hsex_frozen_optical,hsex_frozen_gamma,hsex_frozen_parallel,hsex_frozen_nproc_q,hsex_frozen_precondition, &
-      hsex_frozen_closure,hsex_frozen_window,hsex_frozen_window_time
+      hsex_frozen_closure,hsex_frozen_window,hsex_frozen_window_time,hsex_frozen_eigh_mib,hsex_frozen_reuse_mib, &
+      hsex_frozen_trace,hsex_frozen_trace_mib
     implicit none
     type(s_dft_system),intent(in) :: sys
     type(s_rgrid),intent(in) :: mg
@@ -127,14 +128,20 @@ contains
             hsex_frozen_rank,hsex_frozen_tol,hsex_w_eta,hsex_w_eta_tol,apply,result,code, &
             density_gamma=hsex_frozen_gamma=='q2',gamma_tol=hsex_w_head_tol, &
             prepare=prepare,nproc_q=hsex_frozen_nproc_q,precondition=precondition,closure=hsex_frozen_closure, &
-            window_kind=filter,window_time=hsex_frozen_window_time,window_cache=window_cache,initialize_window=ref_init)
+            window_kind=filter,window_time=hsex_frozen_window_time,window_cache=window_cache,initialize_window=ref_init, &
+            eigh_limit=int(hsex_frozen_eigh_mib,8)*1024_8*1024_8, &
+            reuse_limit=int(hsex_frozen_reuse_mib,8)*1024_8*1024_8, &
+            trace_fft=hsex_frozen_trace=='fft',trace_limit=int(hsex_frozen_trace_mib,8)*1024_8*1024_8)
         else
           call frozen_full_w(n,num_kgrid,hsex_w_qgrid,boxes,hsex_w_cutoff,sys%primitive_a,sys%vec_k(:,:sys%nk), &
             occupied,nv,info%ik_s,info%ik_e,info%icomm_ko,info%id_ko,info%isize_ko,first,nlocal, &
             hsex_frozen_rank,hsex_frozen_tol,hsex_w_eta,hsex_w_eta_tol,apply,result,code, &
             density_gamma=hsex_frozen_gamma=='q2',gamma_tol=hsex_w_head_tol, &
             prepare=prepare,nproc_q=hsex_frozen_nproc_q,closure=hsex_frozen_closure, &
-            window_kind=filter,window_time=hsex_frozen_window_time,window_cache=window_cache,initialize_window=ref_init)
+            window_kind=filter,window_time=hsex_frozen_window_time,window_cache=window_cache,initialize_window=ref_init, &
+            eigh_limit=int(hsex_frozen_eigh_mib,8)*1024_8*1024_8, &
+            reuse_limit=int(hsex_frozen_reuse_mib,8)*1024_8*1024_8, &
+            trace_fft=hsex_frozen_trace=='fft',trace_limit=int(hsex_frozen_trace_mib,8)*1024_8*1024_8)
         endif
       else if(yn_hsex_frozen_optical=='y')then
         if(present(extra).neqv.present(extra_velocity))error stop 'frozen optical H and velocity must match'
@@ -146,7 +153,10 @@ contains
           occupied,nv,info%ik_s,info%ik_e,info%icomm_ko,info%id_ko,info%isize_ko,first,nlocal, &
           hsex_frozen_rank,hsex_frozen_tol,hsex_w_eta,hsex_w_eta_tol,apply,result,code, &
           density_gamma=hsex_frozen_gamma=='q2',gamma_tol=hsex_w_head_tol,closure=hsex_frozen_closure, &
-            window_kind=filter,window_time=hsex_frozen_window_time,window_cache=window_cache,initialize_window=ref_init)
+            window_kind=filter,window_time=hsex_frozen_window_time,window_cache=window_cache,initialize_window=ref_init, &
+            eigh_limit=int(hsex_frozen_eigh_mib,8)*1024_8*1024_8, &
+            reuse_limit=int(hsex_frozen_reuse_mib,8)*1024_8*1024_8, &
+            trace_fft=hsex_frozen_trace=='fft',trace_limit=int(hsex_frozen_trace_mib,8)*1024_8*1024_8)
       endif
     else
       call frozen_q_probe(n,num_kgrid,hsex_w_qgrid,hsex_frozen_qpoint,sys%primitive_a,sys%vec_k(:,:sys%nk), &

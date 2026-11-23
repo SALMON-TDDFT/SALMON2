@@ -112,3 +112,76 @@ sigma=0.398942 fs. Select `exponential` for decay time A with the same area.
 Only the pump-induced chi change is windowed; equilibrium W and the coherent
 occupied RT propagation are retained. This is an auxiliary screening model,
 not a Drude collision term. Compare window shape and area before production use.
+
+### Independent window and update-cadence inputs
+
+`rt_update_window_short.inp` supplies Gaussian area A=0.125 fs and repeats W
+updates every100 RT steps. For its atomic-unit dt=0.0516767166707017
+(0.00125 fs), this is0.125 fs between updates. The3.4 eV optical period is
+1.21637 fs, so100 steps approximately sample the period ten times. Exact T/10
+rounded to the nearest step is97 steps. This is a candidate cadence, not a
+validated convergence result; compare100 and50-step schedules at fixed window.
+
+Both controls already belong to `&functional`:
+
+```fortran
+hsex_frozen_window='gaussian'
+hsex_frozen_window_time=5.16767166689776 ! area0.125 fs in atomic units
+hsex_screen_step=100                  ! first update at0.125 fs
+hsex_screen_interval=100              ! subsequent updates every0.125 fs
+```
+
+Window time uses the selected input time units. Screen step/interval always use
+integer RT step counts, independent of the time-unit system. Interval0 means
+one update only, at the first step. A positive interval schedules
+first + m*interval. The window does not smooth these discrete W replacements.
+Increasing update frequency changes the cadence, not the window area; vary
+these independently to distinguish their effects. Roughly T/10 is a starting
+resolution for a single-carrier pulse, not a guarantee for W, higher harmonics,
+strong excitation or faster background changes. Shorter windows suppress the
+pump-induced response and are not a numerical timestep-to-zero limit.
+
+The user selects cadence and checks convergence; there is no universally
+accepted automatic period fraction. To allow a faster projected eigensolver,
+set `hsex_frozen_eigh_mib` to an explicit per-MPI-rank DC workspace allowance in
+MiB. Default0 keeps low-memory QR. This is additional eigensolver workspace,
+not total process memory. Choose it using the job memory limit, ranks per node,
+existing allocations and headroom.64 MiB is the small-Si Mac performance-test
+setting only. Inspect `HSEX_FROZEN_EIGH` for required/cached workspace and DC/QR
+call counts; the actual allocation is the queried size, not the allowance.
+
+For reuse across q points with the same source k inside one W update, set
+`hsex_frozen_reuse_mib` to an explicit per-rank retained-array allowance (MiB).
+Default0 disables it; requires full frozen W with pair workers. It is separate
+from eigensolver workspace and total RSS. Spaces grow as required by the
+existing error certificate and are discarded at k/time changes. Inspect
+`HSEX_FROZEN_REUSE` for hits, stores and actual retained memory.64 MiB is used
+only for the small-Si performance check.
+
+The reuse allowance is shared by source and target retention. After reserving
+one full-rank source slot, remaining full-capacity slots hold target-k states
+in a local LRU pool within one W call. Too small an allowance keeps source-only
+reuse. Inspect `HSEX_FROZEN_K_CACHE` for target hits/stores and the combined
+retained memory. All original response acceptance tests remain active.
+
+Exact Fourier trace contraction is the default for full frozen W:
+
+```fortran
+hsex_frozen_trace='fft'
+hsex_frozen_trace_mib=64 ! Explicit per-rank complex scratch allowance; test value.
+```
+
+Default is `hsex_frozen_trace='fft'`, with scratch allowance0 for automatic
+dimension-sized allocation. Select `hsex_frozen_trace='blas'` for the previous
+method. FFT does not
+change the response rank or physical kernel. It is most promising for many G
+probes; the small-Si G~14 full-W timing is almost unchanged. The scratch bound
+includes all workers' explicit complex buffers, excluding metadata, FFTW
+internal memory and other SALMON allocations. Select it from job limits and
+headroom. A positive allowance is a ceiling;0 has no fixed ceiling and uses
+problem-sized allocation. A positive cap shrinks the tile width from its maximum128
+while preserving the selected worker count. It rejects the response if even one
+pair plus the fixed accumulator per worker cannot fit. Inspect
+`HSEX_FROZEN_TRACE_TILE` for the selected width range. Allocation or planning
+failure rejects the response. Existing k
+retention/DC allowances remain separate. See `HSEX_FROZEN_TRACE_FFT` for usage.

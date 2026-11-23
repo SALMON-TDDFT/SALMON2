@@ -1213,3 +1213,207 @@ term or damping is applied to the propagated occupied RT orbitals, and this mode
 is not a transport relaxation model. Width and window shape are physical model
 choices to test. Small Nk=Nq2³ shell tests demonstrate implementation behavior,
 not converged optical screening, metallic Gamma limits or experimental E1.
+
+### Independent window and update-cadence inputs
+
+`rt_update_window_short.inp` supplies Gaussian area A=0.125 fs and repeats W
+updates every100 RT steps. For its atomic-unit dt=0.0516767166707017
+(0.00125 fs), this is0.125 fs between updates. The3.4 eV optical period is
+1.21637 fs, so100 steps approximately sample the period ten times. Exact T/10
+rounded to the nearest step is97 steps. This is a candidate cadence, not a
+validated convergence result; compare100 and50-step schedules at fixed window.
+
+Both controls already belong to `&functional`:
+
+```fortran
+hsex_frozen_window='gaussian'
+hsex_frozen_window_time=5.16767166689776 ! area0.125 fs in atomic units
+hsex_screen_step=100                  ! first update at0.125 fs
+hsex_screen_interval=100              ! subsequent updates every0.125 fs
+```
+
+Window time uses the selected input time units. Screen step/interval always use
+integer RT step counts, independent of the time-unit system. Interval0 means
+one update only, at the first step. A positive interval schedules
+first + m*interval. The window does not smooth these discrete W replacements.
+Increasing update frequency changes the cadence, not the window area; vary
+these independently to distinguish their effects. Roughly T/10 is a starting
+resolution for a single-carrier pulse, not a guarantee for W, higher harmonics,
+strong excitation or faster background changes. Shorter windows suppress the
+pump-induced response and are not a numerical timestep-to-zero limit.
+
+## User-selected cadence and projected-eigensolver memory
+
+The user sets `hsex_screen_step`/`hsex_screen_interval` and verifies convergence
+for their own system, pulse and observable. No optical-period rule or automatic
+cadence acceptance is imposed. T/10 and T/20 are comparison examples. Small-Si
+4 fs results do not establish convergence for longer dynamics or other meshes.
+Window area is a separate physical-model input and stays fixed in cadence tests.
+
+`hsex_frozen_eigh_mib` (integer, default0) specifies the maximum cached
+**divide-and-conquer eigensolver workspace per MPI rank**, in MiB. It is not a
+limit on total SALMON memory and does not include wavefunctions, W, response
+coefficients, vendor-library internal buffers or the small legacy QR workspace.0 keeps the previous low-memory
+ZHEEV route. A positive value permits local ZHEEVD for projected matrices of
+order at least64 when its queried workspace fits. Queries and all actual calls
+use allowed local LAPACK drivers; no distributed prohibited driver is used.
+The current full frozen-W worker has one active solver per rank. If outer OMP
+concurrency is added, simultaneous solver workspaces must share/divide this rank
+budget; BLAS threads working on one solve do not each get another workspace.
+
+Choose the budget from the job's node-memory allowance and ranks per node,
+subtracting existing memory use and headroom. Host physical/free memory alone
+may not reflect scheduler limits or other jobs, so the code does not guess a
+machine-independent positive default. For example,64 MiB is an explicit small-Si
+Mac test setting, not a universal recommendation. The code allocates the queried
+size, not the full configured allowance, and releases the old buffer before
+workspace growth. The same buffer is reused between left/right diagonalizations
+and Krylov iterations within one solve, then released. No cross-time response
+or Hamiltonian is reused.
+
+`HSEX_FROZEN_EIGH` logs total DC/QR call counts, the maximum queried DC workspace,
+maximum cached DC workspace and configured budget, all memory figures in MiB.
+A zero query size indicates that DC was not queried (disabled or small matrix).
+Excess required space or failed DC allocation selects the low-memory QR route;
+failed eigensolver convergence or invalid data reject the response instead.
+Finite/Hermiticity checks and all response-error/positivity/reciprocity guards
+remain in force. The option currently applies to full frozen W without the
+stationary optical closure. LAPACK specification:
+[LAPACK ZHEEVD specification](https://www.netlib.org/lapack/explore-html/d8/d30/group__heevd_gae0a1270d44544514b5e0bf375dd83374.html)
+
+## Exact source and probe contractions
+
+The frozen-response solver omits only exactly zero rows and columns of each
+source coefficient matrix when evaluating L C R. Nonzero coefficients, including
+very small values, are retained without a threshold. The full source norms,
+common Krylov spaces, response certificates and physical k/q/G channels remain
+unchanged. Product association is selected by its operation count. This is an
+algebraic contraction, not a low-rank response approximation.
+
+Probe traces are batched using N=L^H diag(vertex) R and
+trace(diag(vertex)^H L C R^H)=vec(N)^H vec(C). BLAS contracts all source/channel
+coefficients, and the weighted-basis/overlap buffers are reused across probes.
+The pair-MPI response payload retains its size; root unpacks probe/source/channel
+indices explicitly. No extra full response buffer or resource input is required.
+The public single-probe interface remains available. Window, cadence, memory
+allowance and all existing acceptance guards are unchanged by this optimization.
+
+## Source-k response-space reuse within one W update
+
+`hsex_frozen_reuse_mib` (integer, default0) is a per-MPI-rank allowance in MiB
+for retained right response arrays. A positive value enables full frozen-W pair
+workers to process source-k batches outside q batches. Each worker retains one
+physical right basis, H times that basis, levels and norm/error metrics for its
+current source k. New source directions extend the space and rebuild its
+projected eigensystem; existing residual certificates still decide acceptance.
+This introduces no extra truncation or altered solver tolerance.
+
+The cache is reset when the source-k batch changes and is local to one full-W
+call. It is never retained across RT times, reference builds or W updates. The
+frozen snapshot and k ownership guarantee an unchanged right Hamiltonian. A
+one-vector H-action comparison additionally diagnoses mismatches; that probe
+alone is not a proof of equality for arbitrary Hamiltonians. Nonfinite or
+inconsistent retained data reject the solve. Insufficient allowance or failed
+cache allocation discards retained data and leaves the ordinary solve available.
+
+The allowance covers retained arrays only, independently of
+`hsex_frozen_eigh_mib`; neither input limits total process RSS. Default0 disables
+retention. Choose positive settings from available per-rank memory after other
+allocations and headroom. `HSEX_FROZEN_REUSE` reports aggregate hits/stores, maximum
+retained MiB and configured MiB. The small-Si test uses64 MiB; this is not a
+machine-independent recommendation.
+
+## Block BLAS orthogonalization
+
+The pair worker's new-vector expansion and initial source bases project
+32 candidate columns at a time against the existing basis using two ZGEMM
+projection/subtraction passes. Within each block, ordered MGS2 removes newly
+accepted columns. If in-block cancellation halves the residual norm, two
+full-basis BLAS vector projections restore orthogonality (DGKS-style cleanup).
+Original per-column scale and1e-13 rank threshold are retained;
+zero/dependent columns are skipped without discarding small coefficients by
+a new tolerance. Response residual certificates still decide convergence.
+The helper checks finite inputs, norms and projected data. Allocation failure
+uses scalar MGS2. Preconditioner callbacks and legacy expansion retain scalar
+MGS2; no input or physical approximation is introduced. Scratch is at most
+32 columns of grid vectors plus projected overlaps and is released after each
+append call. It is temporary solver memory, outside retained-array budgets.
+
+## Target-k space pool under the shared reuse allowance
+
+The same `hsex_frozen_reuse_mib` allowance now also permits target-k left spaces
+to survive across source-k batches inside one full-W call. One full-capacity
+slot is reserved for the source side; remaining slots form a local target-key
+LRU pool. A slot reserves `2*ng*min(capacity,ng)*16 + min(capacity,ng)*8` bytes
+with the current double-complex/real storage. Actual retained arrays are charged
+together against the existing per-rank allowance, never separately per side.
+If fewer than two full slots fit, the previous source-only scheme remains.
+Metadata allocation failure also selects source-only reuse. No full slot arrays
+are preallocated; the retained array sizes follow the accepted response rank.
+
+Target caches store physical left basis, its H action, projected eigenvalues
+and the original norm/H-defect certificate. New source directions append and
+recompute the eigensystem/metrics; unchanged bases reuse these values even if
+only the opposite side grows. The original source projection/error bounds and
+first-vector H consistency diagnostic stay active. No cache crosses a W call
+or RT time. Source and target entries are separate to avoid argument aliasing.
+`HSEX_FROZEN_K_CACHE` reports target hits/stores, maximum target slot count,
+maximum combined retained MiB and the shared allowance. Working arrays and local
+eigensolver workspace remain outside this retained-array budget. Metadata is
+bounded by the number of reserved slots, not one record for every global k.
+
+## Batched finite checks in the window matrix
+
+The private window arithmetic kernel is entered only after public-interface
+validation. The scalar interface still validates its delta/product range and
+result. The matrix interface scans both spectra, checks finite rounded extrema
+`min(left)-max(right)` and `max(left)-min(right)` and the same area-product
+threshold, then computes all entries. It checks the entire output matrix with
+scalar-IEEE helpers after the OMP loop. Every input/output element is covered;
+there are no array-valued IEEE inquiry calls. Invalid preflight data leave the
+output zero and reject before batch work; downstream collective rejection is
+unchanged. Empty spectra remain successful. Window formulas,64-point quadrature,
+asymptotic branch and all response-error/positivity guards are unchanged.
+
+## Optional finite-grid FFT trace contraction
+
+`hsex_frozen_trace='fft'` (default) uses exact integer-plane-wave contraction
+for full frozen W in both legacy and pair MPI layouts. `'blas'` selects the
+previous generic vertex contraction. `hsex_frozen_trace_mib` (integer, default0)
+uses dimension-sized automatic scratch allocation at0; a positive value sets
+an explicit per-rank complex scratch ceiling in MiB. It is independent of
+retained k-space and local eigensolver allowances and does not limit total RSS.
+
+For each basis pair, rho_ab(r)=conjg(L_ra)*R_rb. Unnormalized FFTW BACKWARD
+selects N_ab(G)=sum_r rho_ab(r)*exp(+iG.r). Integer G includes the existing k+q
+fold shift and is indexed modulo the real grid. The contraction is N^H C with
+the original coefficient leading dimension. No extra cell, grid, spin or k
+normalization is added. No response rank/source/channel approximation changes.
+
+Tiles of at most128 basis pairs are distributed by an outer OMP region. Each worker owns a plan,
+complex density/probe tile and accumulated result; partial final tiles are zero
+padded. Planning/destruction is serial and execution uses identical fixed buffer
+addresses, preserving FFTW's planned alignment. BLAS parent/local scopes prevent
+nested library threading and restore prior settings. Sequential OpenBLAS uses a
+single FFT worker because concurrent calls may lack locking. Active nested OMP
+entry is rejected. The active worker count is logged rather than assumed.
+
+The worker count is selected from the original128-pair tile count. Under a
+positive allowance, the tile width shrinks as needed while preserving these
+workers. Automatic0 retains width128 (or the smaller total pair count).
+Per worker, the complex buffers contain `tile*(ng+number_G)+number_G*nsources`
+elements. Metadata and FFTW internal/vendor allocations are outside this
+allowance. A positive ceiling that cannot fit one pair plus the fixed accumulator per
+worker, or failed
+allocation/planning, rejects the response. At0, allocation follows dimensions
+and worker count without a fixed machine-independent ceiling; choose a positive
+value when a job-specific limit is required. Inputs, transformed
+tiles, accumulated results and final output are checked with scalar-IEEE helpers.
+
+`HSEX_FROZEN_TRACE_TILE` reports the minimum/maximum selected tile capacity.
+`HSEX_FROZEN_TRACE_FFT` reports calls, maximum active threads, explicit scratch
+MiB and configured MiB (0 means automatic). FFT is the default for the usual
+many-G workload. Small-Si G~14 end-to-end timing differs little, and BLAS remains
+an explicit option for comparison or such workloads. Representative128-column
+component tests with64/128 G show a larger FFT benefit; no universal hardware
+crossover is inferred. Generic non-plane-wave vertices continue to use BLAS.

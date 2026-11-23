@@ -290,7 +290,9 @@ contains
     namelist/functional/ &
       & hsex_screen_step,hsex_screen_interval,hsex_probe_w,yn_hsex_update_w,yn_hsex_prepare_w, &
       & hsex_frozen_rank,hsex_frozen_qpoint,hsex_frozen_tol,yn_hsex_frozen_reference,yn_hsex_frozen_optical,hsex_frozen_gamma, &
-      & hsex_frozen_parallel,hsex_frozen_precondition,hsex_frozen_nproc_q,hsex_frozen_closure, &
+      & hsex_frozen_trace,hsex_frozen_trace_mib,hsex_frozen_parallel,hsex_frozen_precondition, &
+      & hsex_frozen_nproc_q,hsex_frozen_closure, &
+      & hsex_frozen_eigh_mib,hsex_frozen_reuse_mib, &
       & hsex_frozen_window,hsex_frozen_window_time, &
       & yn_hsex_coherent_optical,hsex_coherent_omega,hsex_coherent_axis, &
       & yn_hsex_sternheimer_optical,hsex_sternheimer_kernel, &
@@ -794,8 +796,10 @@ contains
     hsex_screen_step=0;hsex_screen_interval=0
     hsex_frozen_rank=0;hsex_frozen_qpoint=[1,0,0];hsex_frozen_tol=1d-5;yn_hsex_frozen_reference='n'
     yn_hsex_frozen_optical='n'
+    hsex_frozen_trace='fft';hsex_frozen_trace_mib=0
     hsex_frozen_parallel='legacy'
     hsex_frozen_precondition='none'
+    hsex_frozen_eigh_mib=0;hsex_frozen_reuse_mib=0
     hsex_frozen_nproc_q=1
     hsex_frozen_window='none'
     hsex_frozen_window_time=.5d0/.024188843265857d0*utime_from_au
@@ -1468,8 +1472,13 @@ contains
     call comm_bcast(hsex_frozen_tol,nproc_group_global)
     call comm_bcast(yn_hsex_frozen_reference,nproc_group_global)
     call comm_bcast(yn_hsex_frozen_optical,nproc_group_global)
+    call comm_bcast(hsex_frozen_trace,nproc_group_global)
+    call string_lowercase(hsex_frozen_trace)
+    call comm_bcast(hsex_frozen_trace_mib,nproc_group_global)
     call comm_bcast(hsex_frozen_parallel,nproc_group_global)
     call string_lowercase(hsex_frozen_parallel)
+    call comm_bcast(hsex_frozen_reuse_mib,nproc_group_global)
+    call comm_bcast(hsex_frozen_eigh_mib,nproc_group_global)
     call comm_bcast(hsex_frozen_precondition,nproc_group_global)
     call string_lowercase(hsex_frozen_precondition)
     call comm_bcast(hsex_frozen_nproc_q,nproc_group_global)
@@ -2669,7 +2678,11 @@ contains
       write(fh_variables_log, *) "# hsex_frozen_tol=",hsex_frozen_tol
       write(fh_variables_log, *) "# yn_hsex_frozen_reference=",yn_hsex_frozen_reference
       write(fh_variables_log, *) "# yn_hsex_frozen_optical=",yn_hsex_frozen_optical
+      write(fh_variables_log, *) "# hsex_frozen_trace=",hsex_frozen_trace
+      write(fh_variables_log, *) "# hsex_frozen_trace_mib=",hsex_frozen_trace_mib
       write(fh_variables_log, *) "# hsex_frozen_parallel=",hsex_frozen_parallel
+      write(fh_variables_log, *) "# hsex_frozen_reuse_mib=",hsex_frozen_reuse_mib
+      write(fh_variables_log, *) "# hsex_frozen_eigh_mib=",hsex_frozen_eigh_mib
       write(fh_variables_log, *) "# hsex_frozen_precondition=",hsex_frozen_precondition
       write(fh_variables_log, *) "# hsex_frozen_nproc_q=",hsex_frozen_nproc_q
       write(fh_variables_log, *) "# hsex_frozen_window=",hsex_frozen_window
@@ -3517,6 +3530,20 @@ contains
     case default
       error stop 'invalid frozen MPI selection'
     end select
+    if(hsex_frozen_trace_mib<0)error stop 'negative frozen FFT trace workspace allowance'
+    select case(hsex_frozen_trace)
+    case('blas','fft')
+    case default
+      error stop 'invalid frozen trace backend'
+    end select
+    if(hsex_frozen_reuse_mib<0)error stop 'negative frozen response reuse budget'
+    if(hsex_frozen_reuse_mib>0.and.hsex_frozen_parallel/='pairs') &
+      error stop 'frozen response reuse requires full pair-MPI screening'
+    if(hsex_frozen_eigh_mib<0)error stop 'negative frozen eigensolver workspace budget'
+    if(hsex_frozen_eigh_mib>0)then
+      if(hsex_w_solver/='frozen'.or.hsex_frozen_rank<1.or.yn_hsex_frozen_optical/='n') &
+        error stop 'frozen eigensolver workspace budget requires full frozen W without optical closure'
+    endif
     select case(hsex_frozen_precondition)
     case('none','kinetic')
     case default

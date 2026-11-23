@@ -11,9 +11,10 @@ program test_frozen_full
   real(8),allocatable :: w(:,:),part(:,:),total(:,:),reference_w(:,:)
   real(8) :: expected(na*na,nk)
   complex(8),allocatable :: psi(:,:,:)
-  logical :: fail_window=.false.
+  logical :: fail_window=.false.,fft_trace=.false.
   integer :: filter,previous_calls
-  type(s_frozen_window_cache) :: cache
+  integer(8) :: reuse_budget,trace_budget
+  type(s_frozen_window_cache) :: cache,off_cache
   character(32) :: mode
   call MPI_Init_thread(MPI_THREAD_FUNNELED,provided,ierr)
   call MPI_Comm_rank(MPI_COMM_WORLD,rank,ierr);call MPI_Comm_size(MPI_COMM_WORLD,np,ierr)
@@ -48,7 +49,7 @@ program test_frozen_full
     enddo
   endif
   boxes=2
-  if(mode=='empty-pairs'.or.mode=='optical-empty'.or.mode=='window-empty')then
+  if(mode=='empty-pairs'.or.mode=='optical-empty'.or.mode=='window-empty'.or.mode=='window-reuse-empty')then
     boxes=1;first=rank+1;count=merge(1,0,rank==0)
     deallocate(w);allocate(w(count,nk))
   endif
@@ -66,35 +67,61 @@ program test_frozen_full
     call MPI_Finalize(ierr)
     stop
   endif
+  if(mode=='trace-compare')then
+    call frozen_full_w(n,[2,1,1],[2,1,1],boxes,.2d0,cell,k,psi,1,ks,ke,MPI_COMM_WORLD,rank,np, &
+      first,count,p,1d-8,.01d0,closure_tol,action,w,status)
+    if(status/=0)error stop 'default legacy FFT failed'
+    allocate(reference_w(count,nk));reference_w=w
+    call frozen_full_w(n,[2,1,1],[2,1,1],boxes,.2d0,cell,k,psi,1,ks,ke,MPI_COMM_WORLD,rank,np, &
+      first,count,p,1d-8,.01d0,closure_tol,action,w,status,trace_fft=.false.)
+    if(status/=0.or.maxval(abs(w-reference_w))>1d-10)error stop 'legacy FFT BLAS mismatch'
+    if(rank==0)print *,'FROZEN_DEFAULT_LEGACY_FFT_BLAS_PASS'
+    call MPI_Finalize(ierr)
+    stop
+  endif
   if(index(mode,'window')==1)then
+    fft_trace=index(mode,'window-fft')==1
+    trace_budget=67108864_8
+    if(mode=='window-fft-auto')trace_budget=0_8
+    if(mode=='window-fft-tight')trace_budget=2048_8
+    reuse_budget=0_8
+    if(index(mode,'window-reuse')==1)reuse_budget=64_8*1024*1024
+    if(mode=='window-reuse-tight')reuse_budget=2_8*(2_8*ng*p*16_8+8_8*p)
+    if(mode=='window-reuse-small')reuse_budget=2_8*ng*p*16_8+8_8*p-1_8
     allocate(reference_w(count,nk))
     nqproc=min(2,np);filter=1
+    if(reuse_budget>0_8)nqproc=1
     if(mode=='window-exp')filter=2
     if(mode=='window-missing')then
       call frozen_full_w(n,[2,1,1],[2,1,1],boxes,.2d0,cell,k,psi,1,ks,ke,MPI_COMM_WORLD,rank,np, &
         first,count,p,1d-8,1d-4,closure_tol,action,w,status,closure='hermitian',prepare=prepare,nproc_q=nqproc, &
-        window_kind=filter,window_time=10d0,window_cache=cache)
+        window_kind=filter,window_time=10d0,window_cache=cache,reuse_limit=reuse_budget, &
+      trace_fft=fft_trace,trace_limit=trace_budget)
       if(status/=10.or.action_calls/=0)error stop 'uninitialized window cache accepted'
       if(rank==0)print *,'FROZEN_WINDOW_MISSING_CACHE_PASS'
       call MPI_Finalize(ierr)
       stop
     endif
-    if(mode=='window-failed')then
+    if(mode=='window-failed'.or.mode=='window-reuse-failed')then
       fail_window=.true.
+      if(mode=='window-reuse-failed')fail_window=rank==0
     call frozen_full_w(n,[2,1,1],[2,1,1],boxes,.2d0,cell,k,psi,1,ks,ke,MPI_COMM_WORLD,rank,np, &
       first,count,p,1d-8,1d-4,closure_tol,action,w,status,closure='hermitian',prepare=prepare,nproc_q=nqproc, &
-      window_kind=filter,window_time=10d0,window_cache=cache,initialize_window=.true.)
+      window_kind=filter,window_time=10d0,window_cache=cache,initialize_window=.true.,reuse_limit=reuse_budget, &
+      trace_fft=fft_trace,trace_limit=trace_budget)
       if(status/=23)error stop 'failed reference initialization accepted'
       fail_window=.false.;previous_calls=action_calls
     call frozen_full_w(n,[2,1,1],[2,1,1],boxes,.2d0,cell,k,psi,1,ks,ke,MPI_COMM_WORLD,rank,np, &
       first,count,p,1d-8,1d-4,closure_tol,action,w,status,closure='hermitian',prepare=prepare,nproc_q=nqproc, &
-      window_kind=filter,window_time=10d0,window_cache=cache,initialize_window=.true.)
+      window_kind=filter,window_time=10d0,window_cache=cache,initialize_window=.true.,reuse_limit=reuse_budget, &
+      trace_fft=fft_trace,trace_limit=trace_budget)
       if(status/=10.or.action_calls/=previous_calls)error stop 'partial cache retried without reset'
       call frozen_window_reset(cache)
     endif
     call frozen_full_w(n,[2,1,1],[2,1,1],boxes,.2d0,cell,k,psi,1,ks,ke,MPI_COMM_WORLD,rank,np, &
       first,count,p,1d-8,1d-4,closure_tol,action,w,status,closure='hermitian',prepare=prepare,nproc_q=nqproc, &
-      window_kind=filter,window_time=10d0,window_cache=cache,initialize_window=.true.)
+      window_kind=filter,window_time=10d0,window_cache=cache,initialize_window=.true.,reuse_limit=reuse_budget, &
+      trace_fft=fft_trace,trace_limit=trace_budget)
     if(status/=0)error stop 'window reference failed'
     reference_w=w
     call frozen_window_anchor(cache,2d0*w,1d-8,MPI_COMM_WORLD,status)
@@ -105,7 +132,8 @@ program test_frozen_full
       previous_calls=action_calls
       call frozen_full_w(n,[2,1,1],[2,1,1],boxes,.2d0,cell,k,psi,1,ks,ke,MPI_COMM_WORLD,rank,np, &
         first,count,p,1d-8,1d-4,closure_tol,action,w,status,closure='hermitian',prepare=prepare,nproc_q=nqproc, &
-        window_kind=filter,window_time=11d0,window_cache=cache)
+        window_kind=filter,window_time=11d0,window_cache=cache,reuse_limit=reuse_budget, &
+      trace_fft=fft_trace,trace_limit=trace_budget)
       if(status/=10.or.action_calls/=previous_calls)error stop 'incompatible window cache accepted'
     endif
     if(mode=='window-one-reset')then
@@ -113,16 +141,44 @@ program test_frozen_full
       previous_calls=action_calls
       call frozen_full_w(n,[2,1,1],[2,1,1],boxes,.2d0,cell,k,psi,1,ks,ke,MPI_COMM_WORLD,rank,np, &
         first,count,p,1d-8,1d-4,closure_tol,action,w,status,closure='hermitian',prepare=prepare,nproc_q=nqproc, &
-        window_kind=filter,window_time=10d0,window_cache=cache)
+        window_kind=filter,window_time=10d0,window_cache=cache,reuse_limit=reuse_budget, &
+      trace_fft=fft_trace,trace_limit=trace_budget)
       if(status/=10.or.action_calls/=previous_calls)error stop 'rank-local missing cache not collective'
       if(rank==0)print *,'FROZEN_WINDOW_COLLECTIVE_CACHE_REJECT_PASS'
       call MPI_Finalize(ierr)
       stop
     endif
 
+    if(mode=='window-reuse-tight'.or.index(mode,'window-fft')==1)then
+      call frozen_full_w(n,[2,1,1],[2,1,1],boxes,.2d0,cell,k,psi,1,ks,ke,MPI_COMM_WORLD,rank,np, &
+        first,count,p,1d-8,1d-4,closure_tol,action,w,status,closure='hermitian',prepare=prepare,nproc_q=nqproc, &
+        window_kind=filter,window_time=10d0,window_cache=off_cache,initialize_window=.true.,reuse_limit=0_8,trace_fft=.false.)
+      if(status/=0.or.maxval(abs(w-reference_w))>1d-10)error stop 'tight pool static off comparison'
+      do j=1,size(psi,3)
+        do ierr=0,ng-1
+          psi(ierr+1,1,j)=(cos(.01d0)+cmplx(0d0,sin(.01d0),8)* &
+            exp(cmplx(0d0,4d0*acos(-1d0)*mod(ierr,n(1))/n(1),8)))/sqrt(dble(ng))
+        enddo
+      enddo
+      call frozen_full_w(n,[2,1,1],[2,1,1],boxes,.2d0,cell,k,psi,1,ks,ke,MPI_COMM_WORLD,rank,np, &
+        first,count,p,1d-8,1d-4,closure_tol,action,w,status,closure='hermitian',prepare=prepare,nproc_q=nqproc, &
+        window_kind=filter,window_time=10d0,window_cache=cache,reuse_limit=reuse_budget, &
+      trace_fft=fft_trace,trace_limit=trace_budget)
+      if(status/=0)error stop 'tight pool pumped response failed'
+      reference_w=w
+      call frozen_full_w(n,[2,1,1],[2,1,1],boxes,.2d0,cell,k,psi,1,ks,ke,MPI_COMM_WORLD,rank,np, &
+        first,count,p,1d-8,1d-4,closure_tol,action,w,status,closure='hermitian',prepare=prepare,nproc_q=nqproc, &
+        window_kind=filter,window_time=10d0,window_cache=cache,reuse_limit=0_8,trace_fft=.false.)
+      if(status/=0.or.maxval(abs(w-reference_w))>1d-10)error stop 'tight pool pumped off comparison'
+      if(rank==0)print *,'FROZEN_LEFT_POOL_EVICTION_PUMPED_OFF_PASS'
+      call MPI_Finalize(ierr)
+      stop
+    endif
+
     call frozen_full_w(n,[2,1,1],[2,1,1],boxes,.2d0,cell,k,psi,1,ks,ke,MPI_COMM_WORLD,rank,np, &
       first,count,p,1d-8,1d-4,closure_tol,action,w,status,closure='hermitian',prepare=prepare,nproc_q=nqproc, &
-      window_kind=filter,window_time=10d0,window_cache=cache)
+      window_kind=filter,window_time=10d0,window_cache=cache,reuse_limit=reuse_budget, &
+      trace_fft=fft_trace,trace_limit=trace_budget)
     if(status/=0.or.maxval(abs(w-reference_w))>1d-10)error stop 'window equilibrium subtraction failed'
     if(rank==0)print *,'FROZEN_WINDOW_REFERENCE_ANCHOR_ZERO_PASS'
     call MPI_Finalize(ierr)

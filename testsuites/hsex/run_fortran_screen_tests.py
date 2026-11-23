@@ -16,6 +16,15 @@ with tempfile.TemporaryDirectory(prefix='salmon-fortran-screen-') as temporary:
                    env=env, check=True)
     subprocess.run([str(build/'update_schedule')], check=True)
     subprocess.run([str(build/'frozen_kinetic')], check=True)
+    subprocess.run([str(build/'frozen_orthogonal')], check=True)
+    subprocess.run([str(build/'window_matrix')], check=True)
+    subprocess.run([str(build/'window_matrix')], env=dict(os.environ,OMP_NUM_THREADS='4'),check=True)
+    subprocess.run([str(build/'frozen_left_reuse')], check=True)
+    subprocess.run([str(build/'frozen_reuse')], check=True)
+    subprocess.run([str(build/'frozen_traces')], check=True)
+    subprocess.run([str(build/'frozen_trace_fft')], check=True)
+    subprocess.run([str(build/'frozen_trace_fft')],env=dict(os.environ,OMP_NUM_THREADS='4'),check=True)
+    subprocess.run([str(build/'frozen_eigh')], check=True)
     subprocess.run([str(build/'frozen_window')], check=True)
     subprocess.run([str(build/'frozen_response')], check=True)
     subprocess.run([str(build/'frozen_time')], check=True)
@@ -26,11 +35,15 @@ with tempfile.TemporaryDirectory(prefix='salmon-fortran-screen-') as temporary:
     subprocess.run([str(build/'q2_head')], check=True)
     subprocess.run(['mpiexec','-n','2',str(build/'impulse_resolvent')],check=True)
     subprocess.run(['mpiexec','-n','4',str(build/'equilibrium_q')],check=True)
-    for mode in ['window','window-exp','window-empty','window-missing','window-failed','window-key','window-one-reset','hermitian','hermitian-coherent','hermitian-q','hermitian-eta','hermitian-invalid','pairs', 'pairs-q', 'pairs-bad', 'pairs-coherent', 'pairs-prepare', 'pairs-invalid', 'valid', 'empty-pairs', 'cap', 'bad-action', 'coherent-reject', 'nonfinite', 'infinite',
+    for mode in ['trace-compare','window-fft-tight','window-fft-auto','window-fft','window-reuse-tight','window-reuse-small','window-reuse','window-reuse-empty','window-reuse-failed','window','window-exp','window-empty','window-missing','window-failed','window-key','window-one-reset','hermitian','hermitian-coherent','hermitian-q','hermitian-eta','hermitian-invalid','pairs', 'pairs-q', 'pairs-bad', 'pairs-coherent', 'pairs-prepare', 'pairs-invalid', 'valid', 'empty-pairs', 'cap', 'bad-action', 'coherent-reject', 'nonfinite', 'infinite',
                  'optical', 'optical-empty', 'optical-failure', 'optical-coherent', 'optical-nan', 'optical-eta-reject', 'q2-short', 'q2-conflict']:
         full_run = Path(temporary)/f'frozen-full-{mode}'
         full_run.mkdir()
         subprocess.run(['mpiexec', '-n', '4', str(build/'frozen_full'), mode], cwd=full_run, check=True)
+    for mode in ['window-reuse','window-reuse-tight','window-reuse-small']:
+        run = Path(temporary)/f'frozen-single-{mode}'
+        run.mkdir()
+        subprocess.run(['mpiexec','-n','1',str(build/'frozen_full'),mode],cwd=run,check=True)
     for mode in ['valid','metal','empty','short','negative','nan','infinite','layout','qfit','geometry']:
         subprocess.run(['mpiexec','-n','4',str(build/'density_gamma'),mode],check=True)
     subprocess.run(['mpiexec','-n','4',str(build/'density_full')],check=True)

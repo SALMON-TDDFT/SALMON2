@@ -53,19 +53,16 @@ contains
     status=0
   end subroutine
 
-  subroutine evaluate(kind,area,delta,nodes,weights,value,status)
-    use hsex_screen_math, only: screen_finite
+  subroutine evaluate(kind,area,delta,nodes,weights,value)
     implicit none
     integer,intent(in) :: kind
     real(8),intent(in) :: area,delta,nodes(:),weights(:)
     complex(8),intent(out) :: value
-    integer,intent(out) :: status
     real(8) :: x,dawson,total,term,previous,inverse,imaginary
     integer :: j
-    value=0d0;status=1
-    if(area>1d0)then
-      if(abs(delta)>huge(1d0)/area)return
-    endif
+    ! Private arithmetic kernel. Public callers validate inputs and range,
+    ! then check every output (scalar or complete matrix) for finite values.
+    value=0d0
     if(kind==2)then
       value=1d0/(cmplx(0d0,1d0/area,8)-delta)
     else
@@ -92,8 +89,6 @@ contains
         value=cmplx(-total/delta,imaginary,8)
       endif
     endif
-    if(.not.screen_finite([value]))return
-    status=0
   end subroutine
 
   subroutine window_filter(kind,area,delta,value,status)
@@ -109,12 +104,18 @@ contains
     if(status/=0)return
     status=1
     if(.not.screen_finite([delta]))return
+    if(area>1d0)then
+      if(abs(delta)>huge(1d0)/area)return
+    endif
     nodes=0d0;weights=0d0
     if(kind==1)then
       call legendre(nodes,weights,status)
       if(status/=0)return
     endif
-    call evaluate(kind,area,delta,nodes,weights,value,status)
+    call evaluate(kind,area,delta,nodes,weights,value)
+    status=1
+    if(.not.screen_finite([value]))return
+    status=0
   end subroutine
 
   subroutine window_filter_matrix(kind,area,left,right,values,status)
@@ -124,29 +125,39 @@ contains
     real(8),intent(in) :: area,left(:),right(:)
     complex(8),intent(out) :: values(:,:)
     integer,intent(out) :: status
-    real(8) :: nodes(quadrature_order),weights(quadrature_order),first,delta
-    integer :: i,j,code,invalid
+    real(8) :: nodes(quadrature_order),weights(quadrature_order),first,delta,limits(2)
+    integer :: i,j
     values=0d0
     call window_moments(kind,area,first,status)
     if(status/=0)return
     status=1
     if(size(values,1)/=size(left).or.size(values,2)/=size(right))return
     if(.not.screen_finite(left).or..not.screen_finite(right))return
+    if(size(left)==0.or.size(right)==0)then
+      status=0;return
+    endif
+    ! Rounded subtraction is monotone. These extrema bound every element's
+    ! delta, preserving the same finite/range rejection as scalar evaluation.
+    limits=[minval(left)-maxval(right),maxval(left)-minval(right)]
+    if(.not.screen_finite(limits))return
+    if(area>1d0)then
+      if(maxval(abs(limits))>huge(1d0)/area)return
+    endif
     nodes=0d0;weights=0d0
     if(kind==1)then
       call legendre(nodes,weights,status)
       if(status/=0)return
     endif
-    invalid=0
-    !$omp parallel do collapse(2) default(shared) private(i,j,delta,code) reduction(max:invalid) schedule(static)
+    !$omp parallel do collapse(2) default(shared) private(i,j,delta) schedule(static)
     do j=1,size(right)
       do i=1,size(left)
-        delta=left(i)-right(j);code=1
-        if(screen_finite([delta]))call evaluate(kind,area,delta,nodes,weights,values(i,j),code)
-        if(code/=0)invalid=1
+        delta=left(i)-right(j)
+        call evaluate(kind,area,delta,nodes,weights,values(i,j))
       enddo
     enddo
     !$omp end parallel do
-    status=invalid
+    status=1
+    if(.not.screen_finite(values))return
+    status=0
   end subroutine
 end module

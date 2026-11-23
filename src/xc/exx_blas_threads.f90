@@ -4,8 +4,27 @@
 module exx_blas_threads
   implicit none
   private
-  public :: exx_blas_thread_control
+  public :: exx_blas_thread_control,exx_blas_concurrent_safe
 contains
+  logical function exx_blas_concurrent_safe() result(safe)
+#ifdef HAVE_EXX_OPENBLAS_THREADS
+    use iso_c_binding, only: c_int
+#endif
+    implicit none
+#ifdef HAVE_EXX_OPENBLAS_THREADS
+    interface
+      function get_parallel() bind(C,name='openblas_get_parallel') result(mode)
+        import c_int
+        implicit none
+        integer(c_int) :: mode
+      end function
+    end interface
+    safe=get_parallel()/=0
+#else
+    safe=.true.
+#endif
+  end function
+
   subroutine exx_blas_thread_control(requested,state)
 #if defined(HAVE_EXX_NVPL_THREADS) || defined(HAVE_EXX_OPENBLAS_THREADS)
     use iso_c_binding, only: c_int

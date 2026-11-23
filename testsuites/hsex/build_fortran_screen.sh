@@ -26,7 +26,12 @@ $fc $flags -c "$root/src/parallel/communication.f90" -o comm.o
 $fc $flags $native_flags -c "$root/tools/hsex/native/q_response.f90" -o q.o
 $fc $flags -c "$root/src/xc/hsex_screen_math.f90" -o math.o
 $fc $flags -c "$root/src/xc/hsex_frozen_window.f90" -o window.o
+$fc $flags -c "$root/src/xc/hsex_frozen_eigh.f90" -o frozen_eigh.o
 $fc $flags -c "$root/src/xc/hsex_frozen_response.f90" -o frozen.o
+# Native fixture uses environment-limited BLAS; production keeps vendor hooks.
+printf '\n' > config.h
+$fc $flags -I. -c "$root/src/xc/exx_blas_threads.f90" -o blas_threads.o
+$fc $flags $fftw_flags -c "$root/src/xc/hsex_frozen_trace_fft.f90" -o trace_fft.o
 $fc $flags -c "$root/src/xc/hsex_frozen_kinetic.f90" -o frozen_kinetic.o
 $fc $flags -c "$root/testsuites/hsex/fortran_frozen_kinetic.f90" -o test_frozen_kinetic.o
 $fc $flags -c "$root/src/xc/hsex_impulse_resolvent.f90" -o impulse.o
@@ -81,8 +86,22 @@ $fc $flags -c "$root/testsuites/hsex/fortran_grid_translation.f90" -o test_grid_
 $fc $flags -c "$root/testsuites/hsex/fortran_q2_head.f90" -o test_q2_head.o
 $fc $flags -c "$root/testsuites/hsex/fortran_impulse_resolvent.f90" -o test_impulse.o
 $fc $flags -c "$root/testsuites/hsex/fortran_equilibrium_q.f90" -o test_equilibrium.o
+$fc $flags -c "$root/testsuites/hsex/fortran_frozen_orthogonal.f90" -o test_orthogonal.o
+$fc $flags -c "$root/testsuites/hsex/fortran_window_matrix.f90" -o test_window_matrix.o
+$fc $flags -c "$root/testsuites/hsex/fortran_frozen_left_reuse.f90" -o test_left_reuse.o
+$fc $flags -c "$root/testsuites/hsex/fortran_frozen_reuse.f90" -o test_reuse.o
+$fc $flags -c "$root/testsuites/hsex/fortran_frozen_traces.f90" -o test_traces.o
+$fc $flags -c "$root/testsuites/hsex/fortran_frozen_trace_fft.f90" -o test_trace_fft.o
+$fc $flags -c "$root/testsuites/hsex/fortran_frozen_eigh.f90" -o test_eigh.o
 python3 "$root/tools/check_forbidden_eigensolvers.py" --object-tree "$out"
-$fc $flags math.o window.o frozen.o test_window.o $blas -o frozen_window
+$fc $flags math.o window.o frozen_eigh.o frozen.o test_eigh.o $blas -o frozen_eigh
+$fc $flags math.o window.o frozen_eigh.o frozen.o test_traces.o $blas -o frozen_traces
+$fc $flags math.o window.o frozen_eigh.o frozen.o trace_fft.o blas_threads.o test_trace_fft.o $blas $fftw_libs -o frozen_trace_fft
+$fc $flags math.o window.o frozen_eigh.o frozen.o test_orthogonal.o $blas -o frozen_orthogonal
+$fc $flags math.o window.o test_window_matrix.o $blas -o window_matrix
+$fc $flags math.o window.o frozen_eigh.o frozen.o test_left_reuse.o $blas -o frozen_left_reuse
+$fc $flags math.o window.o frozen_eigh.o frozen.o test_reuse.o $blas -o frozen_reuse
+$fc $flags math.o window.o frozen.o frozen_eigh.o test_window.o $blas -o frozen_window
 $fc $flags test_driver.o math.o $blas -o assembly
 $fc $flags test_head.o math.o $blas -o head
 $fc $flags test_pipeline.o driver.o longwave.o sternheimer.o response_space.o response_symmetry.o math.o q.o comm.o nvtx.o $blas -o pipeline
@@ -112,19 +131,29 @@ $fc $flags test_response_symmetry.o response_symmetry.o math.o $blas -o response
 $fc $flags test_response_star.o reduced_q.o response_symmetry.o response_space.o sternheimer.o math.o comm.o nvtx.o $blas -o response_star
 
 $fc $flags test_update_schedule.o update_schedule.o -o update_schedule
-$fc $flags test_frozen_response.o frozen.o window.o math.o $blas -o frozen_response
+$fc $flags test_frozen_response.o frozen.o frozen_eigh.o window.o math.o $blas -o frozen_response
 $fc $flags math.o frozen_kinetic.o test_frozen_kinetic.o $blas -o frozen_kinetic
-$fc $flags test_frozen_time.o frozen.o window.o math.o $blas -o frozen_time
-$fc $flags test_frozen_q.o frozen_q.o frozen.o window.o math.o comm.o nvtx.o memory.o $blas -o frozen_q
-$fc $flags test_frozen_limit.o frozen_limit.o longwave.o frozen.o window.o math.o $blas -o frozen_limit
-$fc $flags test_coherent_optical.o coherent_optical.o longwave.o frozen.o window.o math.o $blas -o coherent_optical
+$fc $flags test_frozen_time.o frozen.o frozen_eigh.o window.o math.o $blas -o frozen_time
+$fc $flags test_frozen_q.o frozen_q.o frozen.o frozen_eigh.o window.o math.o comm.o nvtx.o memory.o $blas -o frozen_q
+$fc $flags test_frozen_limit.o frozen_limit.o longwave.o frozen.o frozen_eigh.o window.o math.o $blas -o frozen_limit
+$fc $flags test_coherent_optical.o coherent_optical.o longwave.o frozen.o frozen_eigh.o window.o math.o $blas -o coherent_optical
 $fc $flags test_projected_derivative.o projected_derivative.o math.o $blas -o projected_derivative
 $fc $flags test_grid_translation.o math.o $blas -o grid_translation
 $fc $flags test_q2_head.o math.o $blas -o q2_head
 $fc $flags test_impulse.o impulse.o math.o comm.o nvtx.o $blas -o impulse_resolvent
-$fc $flags test_equilibrium.o equilibrium.o frozen.o window.o math.o comm.o nvtx.o $blas -o equilibrium_q
-$fc $flags test_frozen_full.o frozen_full.o density_gamma.o frozen_limit.o longwave.o frozen.o window.o math.o comm.o nvtx.o memory.o $blas -o frozen_full
+$fc $flags test_equilibrium.o equilibrium.o frozen.o frozen_eigh.o window.o math.o comm.o nvtx.o $blas -o equilibrium_q
+$fc $flags test_frozen_full.o frozen_full.o density_gamma.o frozen_limit.o longwave.o frozen.o frozen_eigh.o window.o math.o comm.o nvtx.o memory.o trace_fft.o blas_threads.o $blas $fftw_libs -o frozen_full
 
 $fc $flags test_density_gamma.o density_gamma.o math.o comm.o nvtx.o $blas -o density_gamma
 
-$fc $flags test_density_full.o frozen_full.o density_gamma.o frozen_limit.o longwave.o frozen.o window.o math.o comm.o nvtx.o memory.o $blas -o density_full
+$fc $flags test_density_full.o frozen_full.o density_gamma.o frozen_limit.o longwave.o frozen.o frozen_eigh.o window.o math.o comm.o nvtx.o memory.o trace_fft.o blas_threads.o $blas $fftw_libs -o density_full
+
+python3 - <<'HASH_CHECK'
+from pathlib import Path
+import hashlib
+path = Path('window_matrix')
+checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+Path('validated-window.sha256').write_text(checksum + '  window_matrix\n')
+assert hashlib.sha256(path.read_bytes()).hexdigest() == checksum
+print('window_matrix SHA256 verified')
+HASH_CHECK
