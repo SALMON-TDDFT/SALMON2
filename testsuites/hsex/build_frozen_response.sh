@@ -60,7 +60,9 @@ $fc $flags -c "$root/testsuites/hsex/fortran_frozen_reuse.f90" -o test_reuse.o
 $fc $flags -c "$root/testsuites/hsex/fortran_frozen_traces.f90" -o test_traces.o
 $fc $flags -c "$root/testsuites/hsex/fortran_frozen_trace_fft.f90" -o test_trace_fft.o
 $fc $flags -c "$root/testsuites/hsex/fortran_frozen_eigh.f90" -o test_eigh.o
+$fc $flags -c "$root/testsuites/hsex/fortran_grid_phase.f90" -o test_grid_phase.o
 python3 "$root/tools/check_forbidden_eigensolvers.py" --object-tree "$out"
+$fc $flags math.o test_grid_phase.o $blas -o grid_phase
 $fc $flags math.o window.o frozen_eigh.o frozen.o test_eigh.o $blas -o frozen_eigh
 $fc $flags math.o window.o frozen_eigh.o frozen.o test_traces.o $blas -o frozen_traces
 $fc $flags math.o window.o frozen_eigh.o frozen.o trace_fft.o blas_threads.o test_trace_fft.o $blas $fftw_libs -o frozen_trace_fft
@@ -126,3 +128,5 @@ OMP_NUM_THREADS=4 ./frozen_trace_fft
 ./test_frozen_limit
 ./test_coherent_optical
 ./test_projected_derivative
+
+./grid_phase

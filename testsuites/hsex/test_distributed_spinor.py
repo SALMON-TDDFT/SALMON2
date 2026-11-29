@@ -45,7 +45,20 @@ def main():
             assert 'HSEX_W_REJECT stage=70 error=4' in transcript, transcript
             sample_file = path / 'hsex-spinor-head-samples.bin'
             outputs.append(sample_file.read_bytes())
+            run_mpi(executable, 5, 1, path, mode+'-existing', expect_failure=True, extra_args=('2', mode))
+            rejected = path / (mode+'-existing')
+            assert 'HSEX_HEAD_OUTPUT_EXISTS' in (rejected/'stderr.rank-0').read_text()
+            assert 'SCREEN_REALSPACE_ACTION_CALLS 0' in (rejected/'stdout.rank-0').read_text()
+            assert sample_file.read_bytes() == outputs[-1]
             sample_file.rename(path / f'{mode}-samples.bin')
+            partial = path / 'hsex-spinor-head-samples.bin.partial'
+            partial.write_bytes(b'preserve-failed-run-evidence')
+            run_mpi(executable, 5, 1, path, mode+'-partial', expect_failure=True, extra_args=('2', mode))
+            rejected = path / (mode+'-partial')
+            assert 'HSEX_HEAD_OUTPUT_EXISTS' in (rejected/'stderr.rank-0').read_text()
+            assert 'SCREEN_REALSPACE_ACTION_CALLS 0' in (rejected/'stdout.rank-0').read_text()
+            assert partial.read_bytes() == b'preserve-failed-run-evidence'
+            partial.unlink()
         assert outputs[0] == outputs[1], 'finite-q samples differ under uneven k ownership'
         print('DISTRIBUTED_SPINOR_SAMPLES_BITWISE_PASS')
     # A filled gapped spinor manifold must take the optical branch even on

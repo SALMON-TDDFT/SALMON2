@@ -5,10 +5,47 @@ module hsex_screen_math
   public :: screen_sites,screen_geometry,screen_forms,screen_assemble,screen_channels
   public :: screen_metal_head,screen_transform,screen_population,screen_finite,screen_inverse
   public :: screen_shift,screen_q2_head
+  public :: screen_plane_wave
   interface screen_finite
     module procedure finite_real,finite_complex,finite_real2,finite_complex2,finite_complex3
   end interface
 contains
+  subroutine screen_plane_wave(n,g,values,status)
+    implicit none
+    integer,intent(in) :: n(3),g(3)
+    complex(8),intent(out) :: values(:)
+    integer,intent(out) :: status
+    complex(8),allocatable :: axis(:,:)
+    complex(8) :: yz
+    integer :: d,i,j,k,p,code
+    integer(8) :: points
+    status=1;values=0d0;points=1_8
+    if(any(n<1))return
+    do d=1,3
+      if(points>int(huge(1),8)/n(d))return
+      points=points*n(d)
+    enddo
+    if(size(values,kind=8)/=points)return
+    allocate(axis(maxval(n),3),stat=code)
+    if(code/=0)return
+    do d=1,3
+      do i=0,n(d)-1
+        axis(i+1,d)=exp(cmplx(0d0,2d0*acos(-1d0)*dble(g(d))*dble(i)/n(d),8))
+      enddo
+    enddo
+    p=0
+    do k=1,n(3)
+      do j=1,n(2)
+        yz=axis(j,2)*axis(k,3)
+        do i=1,n(1)
+          p=p+1;values(p)=axis(i,1)*yz
+        enddo
+      enddo
+    enddo
+    if(.not.screen_finite(values))return
+    status=0
+  end subroutine
+
   logical function finite_real(a)
     use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     implicit none

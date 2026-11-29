@@ -40,7 +40,7 @@ contains
     use communication, only: comm_summation,comm_bcast,comm_get_max,comm_is_root,comm_alltoallv_complex, &
       comm_thread_funneled
     use hsex_screen_math, only: screen_sites,screen_geometry,screen_assemble,screen_population,screen_channels, &
-      screen_metal_head,screen_forms,screen_transform,screen_finite
+      screen_metal_head,screen_forms,screen_transform,screen_finite,screen_plane_wave
     use hsex_q_response, only: hsex_q_shared,hsex_q_workspace,hsex_q_prepare,hsex_q_release, &
       hsex_q_worker_prepare,hsex_q_worker_release,hsex_q_one
     use hsex_sternheimer, only: sternheimer_band
@@ -86,6 +86,7 @@ contains
     complex(8),allocatable::buf(:,:,:),coarse_origin(:,:),coarse_point(:,:),current(:,:),partner(:,:)
     real(8),allocatable::Qcoords(:,:)
     logical::pump,insulating
+    logical :: output_exists,partial_exists
     logical :: optical
     integer,allocatable :: optical_g(:,:),optical_reverse(:)
     complex(8),allocatable :: optical_chi(:,:),optical_total(:,:),optical_h(:,:)
@@ -198,6 +199,17 @@ contains
       else
         if(any(pop(:nv,:)/=2d0).or.any(pop(nv+1:,:)/=0d0))local_error=1
         if(minval(levels(nv+1,:))-maxval(levels(nv,:))<=1d-8)local_error=1
+      endif
+    endif
+    if(matrix_free.and.ncomponent==2.and..not.insulating)then
+      if(comm_is_root(rank))then
+        inquire(file='hsex-spinor-head-samples.bin',exist=output_exists)
+        inquire(file='hsex-spinor-head-samples.bin.partial',exist=partial_exists)
+        if(output_exists.or.partial_exists)then
+          local_error=1
+          write(error_unit,'(a)')'HSEX_HEAD_OUTPUT_EXISTS: preserve existing samples/partial; use a new directory'
+          flush(error_unit)
+        endif
       endif
     endif
     project_bands=nb
@@ -326,8 +338,16 @@ contains
       return
     endif
     if(.not.matrix_free)then
-      allocate(h(ng,ng),adj(ng,ng),d(ng),e(ng-1),u(ng,nu),tau(ng-1),work(64*ng),etas(nc))
-      allocate(original_h(merge(ng,1,pump),merge(ng,1,pump)))
+      allocate(h(ng,ng),adj(ng,ng),d(ng),e(ng-1),u(ng,nu),tau(ng-1),work(64*ng),etas(nc),stat=err)
+      call comm_get_max(err,icomm)
+      if(err/=0)then
+        status=40;return
+      endif
+      allocate(original_h(merge(ng,1,pump),merge(ng,1,pump)),stat=err)
+      call comm_get_max(err,icomm)
+      if(err/=0)then
+        status=40;return
+      endif
       etas(1)=eta
       if(pump)etas(2)=eta/2d0
     endif
@@ -506,10 +526,8 @@ contains
                 local_error=1
               endif
               ! The charge vertex is diagonal and identical in both spinor components.
-              do i=0,nreal-1
-                point3=dble([mod(i,n(1)),mod(i/n(1),n(2)),i/(n(1)*n(2))])/n
-                phase(i+1,ig,l)=exp(cmplx(0d0,2d0*acos(-1d0)*sum(point3*modulo(idx,n)),8))
-              enddo
+              call screen_plane_wave(n,modulo(idx,n),phase(:nreal,ig,l),err)
+              local_error=max(local_error,err)
               do component=2,ncomponent
                 phase((component-1)*nreal+1:component*nreal,ig,l)=phase(:nreal,ig,l)
               enddo
@@ -543,8 +561,8 @@ contains
                 endif
                 response(:i,:i,1,l)=response(:i,:i,1,l)+spin_weight*band_response
               enddo
-              ! The static solution has no eta dependence. The downstream
-              ! metallic closure currently expects two response channels.
+              ! A direct static solve: copied channels are format compatibility,
+              ! not an independent eta convergence test.
               response(:,:,:,l)=spread(response(:,:,1,l),3,nc)
               deallocate(vertex,band_response)
               if(local_error/=0)exit
@@ -905,11 +923,10 @@ contains
               local_error=1
               return
             endif
-            do point_index=0,nreal-1
-              position=dble([mod(point_index,n(1)),mod(point_index/n(1),n(2)),point_index/(n(1)*n(2))])/n
-              wave(point_index+1)=exp(cmplx(0d0,2d0*acos(-1d0)* &
-                sum(position*(all_g(:,g_index,q_index)+grid_wrap)),8))
-            enddo
+            call screen_plane_wave(n,all_g(:,g_index,q_index)+grid_wrap,wave,code)
+            if(code/=0)then
+              local_error=1;return
+            endif
             do source_band=1,nv
               p=offsets(column)+(source_band-1)*all_counts(q_index)+g_index-1
               rhs(:,p)=wave*occupied_all(:,source_band,sources(q_index))
@@ -1092,10 +1109,8 @@ contains
           code=1
           return
         endif
-        do grid_index=0,nreal-1
-          location=dble([mod(grid_index,n(1)),mod(grid_index/n(1),n(2)),grid_index/(n(1)*n(2))])/n
-          phase(grid_index+1,g_index,entry)=exp(cmplx(0d0,2d0*acos(-1d0)*sum(location*modulo(idx_q,n)),8))
-        enddo
+        call screen_plane_wave(n,modulo(idx_q,n),phase(:nreal,g_index,entry),code)
+        if(code/=0)return
         do spin=2,ncomponent
           phase((spin-1)*nreal+1:spin*nreal,g_index,entry)=phase(:nreal,g_index,entry)
         enddo
@@ -1202,11 +1217,15 @@ contains
 
     subroutine accumulate_optical()
       implicit none
-      complex(8) :: body(ng,size(optical_g,2)),velocity(ng,3),response(size(optical_chi,1),size(optical_chi,2))
+      complex(8),allocatable :: body(:,:),velocity(:,:),response(:,:)
       integer :: band,g,site,comp,code
       integer(8) :: started
       real(8) :: pos(3)
       call system_clock(started)
+      allocate(body(ng,size(optical_g,2)),velocity(ng,3),response(size(optical_chi,1),size(optical_chi,2)),stat=code)
+      if(code/=0)then
+        local_error=1;return
+      endif
       do band=1,nv
         call apply_velocity(j,states(:,band,j-orbital_offset),velocity,code)
         if(code/=0)then
@@ -1214,11 +1233,12 @@ contains
         endif
         do g=1,size(optical_g,2)
           do comp=1,ncomponent
-            do site=0,nreal-1
-              pos=dble([mod(site,n(1)),mod(site/n(1),n(2)),site/(n(1)*n(2))])/n
-              body(site+1+(comp-1)*nreal,g)=states(site+1+(comp-1)*nreal,band,j-orbital_offset)* &
-                exp(cmplx(0d0,2d0*acos(-1d0)*sum(pos*optical_g(:,g)),8))
-            enddo
+            call screen_plane_wave(n,optical_g(:,g),body((comp-1)*nreal+1:comp*nreal,g),code)
+            if(code/=0)then
+              local_error=1;return
+            endif
+            body((comp-1)*nreal+1:comp*nreal,g)=body((comp-1)*nreal+1:comp*nreal,g)* &
+              states((comp-1)*nreal+1:comp*nreal,band,j-orbital_offset)
           enddo
         enddo
         call longwave_band(apply_longwave_target,states(:,:nv,j-orbital_offset),levels(band,j),velocity,body,response,code)

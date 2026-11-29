@@ -16,7 +16,7 @@ contains
   subroutine frozen_q_probe(n,mesh,qmesh,qp,cell,k,states,nv,ks,ke,icomm,rank,np,capacity,tol,eta,reference,apply,status, &
     summed_error,trace_error,probe_shifts)
     use communication, only: comm_bcast,comm_summation,comm_get_max,comm_is_root
-    use hsex_screen_math, only: screen_geometry,screen_finite
+    use hsex_screen_math, only: screen_geometry,screen_finite,screen_plane_wave
     use hsex_frozen_response, only: frozen_sources,frozen_solve,frozen_trace,s_frozen_solution,s_frozen_stats
     use hsex_frozen_response, only: frozen_background_rate
     use hsex_frozen_response, only: frozen_density
@@ -137,10 +137,10 @@ contains
           coord=modulo(order(:,source)+modulo(qp,qmesh)*(mesh/qmesh),mesh)
           target=lookup(1+coord(1)+mesh(1)*(coord(2)+mesh(2)*coord(3)))
           shift=nint(frac(:,source)+q-frac(:,target))
-          do a=0,ng-1
-            position=dble([mod(a,n(1)),mod(a/n(1),n(2)),a/(n(1)*n(2))])/n
-            fold(a+1)=exp(cmplx(0d0,-2d0*acos(-1d0)*sum(position*shift),8))
-          enddo
+          call screen_plane_wave(n,-shift,fold,code)
+          if(code/=0)then
+            status=1;exit pairs
+          endif
           command=[2,source];call request();ps=orbitals
           command=[2,target];call request();pt=orbitals
           do b=1,nv
@@ -159,10 +159,10 @@ contains
             if(any(2*abs(points(:,trial)+shift)>=n))then
               status=1;exit pairs
             endif
-            do a=0,ng-1
-              position=dble([mod(a,n(1)),mod(a/n(1),n(2)),a/(n(1)*n(2))])/n
-              vertices(a+1,trial)=exp(cmplx(0d0,2d0*acos(-1d0)*sum(position*(points(:,trial)+shift)),8))
-            enddo
+            call screen_plane_wave(n,points(:,trial)+shift,vertices(:,trial),code)
+            if(code/=0)then
+              status=1;exit pairs
+            endif
           enddo
           call frozen_sources(ps,pt,2d0*[(1d0,a=1,nv)],2d0*[(1d0,a=1,nv)],vertices,u,v,c,code)
           if(code/=0)then

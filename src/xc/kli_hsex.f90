@@ -32,6 +32,25 @@ module kli_hsex
     end subroutine
   end interface
 contains
+  subroutine buffer_failure(message)
+    use, intrinsic :: iso_fortran_env, only: error_unit
+#ifdef USE_MPI
+    use mpi, only: MPI_Abort,MPI_COMM_WORLD
+#endif
+    implicit none
+    character(*),intent(in) :: message
+#ifdef USE_MPI
+    integer :: ierr
+#endif
+    ! Hamiltonian callbacks may run on only one owner: never add a collective
+    ! to their successful path. Abort the job on an unrecoverable allocation.
+    write(error_unit,'(a)')message
+    flush(error_unit)
+#ifdef USE_MPI
+    call MPI_Abort(MPI_COMM_WORLD,1,ierr)
+#endif
+    error stop 'HSEX buffer allocation failed'
+  end subroutine
   integer function hsex_k_threads(count)
 !$  use omp_lib, only: omp_get_max_threads
     implicit none
@@ -199,8 +218,9 @@ contains
     type(s_orbital),intent(in)::orb
     real(8),intent(in)::ac(3)
     integer,intent(in)::stage ! 0 incoming, 1 predictor, 2 endpoint, 3 reference
-    integer::ik,ib,l,axis,g,first,last,blas_parent(3),blas_worker(3)
-    complex(8)::p(na,sys%no),hp(na,sys%no),d(na,na),z
+    integer::ik,ib,l,axis,g,first,last,blas_parent(3),blas_worker(3),alloc_error,worker_error
+    complex(8)::z
+    complex(8),allocatable :: p(:,:),hp(:,:),d(:,:)
     complex(8),allocatable::x(:,:),pk(:,:),density(:,:),act(:,:),projected(:,:,:)
     real(8)::kac(3),vol,reduced(4),local(4)
     logical::update_phase
@@ -210,18 +230,23 @@ contains
     update_phase=.not.have_projector
     if(have_projector)update_phase=any(ac/=projector_ac)
     first=info%ik_s;last=info%ik_e
-    allocate(x(ng,sys%no),pk(na*na,first:last),projected(na,sys%no,first:last))
+    allocate(pk(na*na,first:last),projected(na,sys%no,first:last),stat=alloc_error)
+    if(alloc_error/=0)call buffer_failure('HSEX stage shared buffer allocation failed')
     if(update_phase)offset=exp(cmplx(0d0,matmul(transpose(translation),vec_k(:,1)+ac),8))
     blas_parent=0
 #ifdef HAVE_EXX_OPENBLAS_THREADS
     call exx_blas_thread_control(1,blas_parent)
 #endif
+    alloc_error=0
     !$omp parallel if(hsex_parallel_blas()) num_threads(hsex_k_threads(info%numk)) &
-    !$omp& default(shared) private(ik,kac,g,x,p,d,blas_worker)
+    !$omp& default(shared) private(ik,kac,g,x,p,d,blas_worker,worker_error) reduction(max:alloc_error)
     blas_worker=0
     call exx_blas_thread_control(1,blas_worker)
+    allocate(x(ng,sys%no),p(na,sys%no),d(na,na),stat=worker_error)
+    if(worker_error/=0)alloc_error=1
     !$omp do schedule(static)
     do ik=first,last
+      if(worker_error/=0)cycle
       if(update_phase)then
         kac=vec_k(:,ik)+ac
         do g=1,ng
@@ -235,9 +260,13 @@ contains
       pk(:,ik)=reshape(d,[na*na])
     enddo
     !$omp end do
+    if(allocated(x))deallocate(x)
+    if(allocated(p))deallocate(p)
+    if(allocated(d))deallocate(d)
     call exx_blas_thread_control(0,blas_worker)
     !$omp end parallel
     call exx_blas_thread_control(0,blas_parent)
+    if(alloc_error/=0)call buffer_failure('HSEX worker buffer allocation failed')
     projector_ac=ac
     have_projector=.true.
     allocate(density(size(w,1),nk),act(na*na,first:last))
@@ -253,6 +282,8 @@ contains
     ! Spin degeneracy 2 cancels 1/2 in the energy. Action uses one spin projector.
     exchange_kernel=-hsex_w_scale*w*density
     call hsex_backward(exchange_kernel,offset,info%icomm_ko,act)
+    allocate(d(na,na),stat=alloc_error)
+    if(alloc_error/=0)call buffer_failure('HSEX sigma buffer allocation failed')
     do ik=first,last
       d=reshape(act(:,ik),[na,na])
       sigma(:,:,ik)=.5d0*(d+conjg(transpose(d)))
@@ -271,12 +302,16 @@ contains
 #ifdef HAVE_EXX_OPENBLAS_THREADS
     call exx_blas_thread_control(1,blas_parent)
 #endif
+    alloc_error=0
     !$omp parallel if(hsex_parallel_blas()) num_threads(hsex_k_threads(info%numk)) &
-    !$omp& default(shared) private(ik,hp,x,g,z,blas_worker) reduction(+:local)
+    !$omp& default(shared) private(ik,hp,x,g,z,blas_worker,worker_error) reduction(max:alloc_error) reduction(+:local)
     blas_worker=0
     call exx_blas_thread_control(1,blas_worker)
+    allocate(x(ng,sys%no),hp(na,sys%no),stat=worker_error)
+    if(worker_error/=0)alloc_error=1
     !$omp do schedule(static)
     do ik=first,last
+      if(worker_error/=0)cycle
       call zgemm('N','N',na,sys%no,na,(1d0,0d0),sigma(:,:,ik),na, &
         projected(:,:,ik),na,(0d0,0d0),hp,na)
       x=reshape(orb%zwf(mg%is(1):mg%ie(1),mg%is(2):mg%ie(2),mg%is(3):mg%ie(3),1,:,ik,1),[ng,sys%no])
@@ -286,9 +321,12 @@ contains
       enddo
     enddo
     !$omp end do
+    if(allocated(x))deallocate(x)
+    if(allocated(hp))deallocate(hp)
     call exx_blas_thread_control(0,blas_worker)
     !$omp end parallel
     call exx_blas_thread_control(0,blas_parent)
+    if(alloc_error/=0)call buffer_failure('HSEX worker buffer allocation failed')
     call comm_summation(local,reduced,4,info%icomm_ko)
     current=reduced(1:3);exchange_energy=reduced(4)
   end subroutine
@@ -302,19 +340,23 @@ contains
     type(s_parallel_info),intent(in)::info
     type(s_orbital),intent(in)::orb
     type(s_orbital),intent(inout)::hpsi
-    complex(8)::x(ng,sys%no),p(na,sys%no),hp(na,sys%no)
-    integer::ik,ib,n(3),blas_parent(3),blas_worker(3)
+    complex(8),allocatable :: x(:,:),p(:,:),hp(:,:)
+    integer::ik,ib,n(3),blas_parent(3),blas_worker(3),alloc_error,worker_error
     n=mg%ie-mg%is+1
     blas_parent=0
 #ifdef HAVE_EXX_OPENBLAS_THREADS
     call exx_blas_thread_control(1,blas_parent)
 #endif
+    alloc_error=0
     !$omp parallel if(hsex_parallel_blas()) num_threads(hsex_k_threads(info%numk)) &
-    !$omp& default(shared) private(ik,ib,x,p,hp,blas_worker)
+    !$omp& default(shared) private(ik,ib,x,p,hp,blas_worker,worker_error) reduction(max:alloc_error)
     blas_worker=0
     call exx_blas_thread_control(1,blas_worker)
+    allocate(x(ng,sys%no),p(na,sys%no),hp(na,sys%no),stat=worker_error)
+    if(worker_error/=0)alloc_error=1
     !$omp do schedule(static)
     do ik=info%ik_s,info%ik_e
+      if(worker_error/=0)cycle
       x=reshape(orb%zwf(mg%is(1):mg%ie(1),mg%is(2):mg%ie(2),mg%is(3):mg%ie(3),1,:,ik,1),[ng,sys%no])
       call project_grid(x,projector(:,ik),p)
       call zgemm('N','N',na,sys%no,na,(1d0,0d0),sigma(:,:,ik),na,p,na,(0d0,0d0),hp,na)
@@ -325,9 +367,13 @@ contains
       enddo
     enddo
     !$omp end do
+    if(allocated(x))deallocate(x)
+    if(allocated(p))deallocate(p)
+    if(allocated(hp))deallocate(hp)
     call exx_blas_thread_control(0,blas_worker)
     !$omp end parallel
     call exx_blas_thread_control(0,blas_parent)
+    if(alloc_error/=0)call buffer_failure('HSEX worker buffer allocation failed')
   end subroutine
 
   subroutine hsex_snapshot(step,sys,mg,info,states,x,hx,eigen,weighted_occ,vl,stencil,srg,ppg)
@@ -833,9 +879,9 @@ contains
     type(s_orbital),intent(in) :: states
     real(8),intent(inout) :: curr_decomp(3,sys%nspin,sys%no,sys%nk)
     complex(8),allocatable :: kernel(:,:),act(:,:),dk(:,:,:,:)
-    complex(8) :: x(ng,sys%no),p(na,sys%no),rp(na,sys%no,3),phase(ng)
+    complex(8),allocatable :: x(:,:),p(:,:),rp(:,:,:),phase(:)
     real(8) :: velocity(3,sys%no),local(3,sys%no,sys%nk),total(3,sys%no,sys%nk)
-    integer :: ik,axis,l,first,last,blas_parent(3),blas_worker(3)
+    integer :: ik,axis,l,first,last,blas_parent(3),blas_worker(3),alloc_error,worker_error
     if(.not.have_projector)error stop 'HSEX projected current before operator initialization'
     first=info%ik_s;last=info%ik_e
     allocate(kernel(size(w,1),nk),act(na*na,first:last),dk(na,na,3,first:last))
@@ -855,12 +901,16 @@ contains
 #ifdef HAVE_EXX_OPENBLAS_THREADS
     call exx_blas_thread_control(1,blas_parent)
 #endif
+    alloc_error=0
     !$omp parallel if(hsex_parallel_blas()) num_threads(hsex_k_threads(info%numk)) default(shared) &
-    !$omp& private(ik,axis,x,p,rp,phase,velocity,blas_worker)
+    !$omp& private(ik,axis,x,p,rp,phase,velocity,blas_worker,worker_error) reduction(max:alloc_error)
     blas_worker=0
     call exx_blas_thread_control(1,blas_worker)
+    allocate(x(ng,sys%no),p(na,sys%no),rp(na,sys%no,3),phase(ng),stat=worker_error)
+    if(worker_error/=0)alloc_error=1
     !$omp do schedule(static)
     do ik=first,last
+      if(worker_error/=0)cycle
       x=reshape(states%zwf(mg%is(1):mg%ie(1),mg%is(2):mg%ie(2),mg%is(3):mg%ie(3),1,:,ik,1),[ng,sys%no])
       call project_grid(x,projector(:,ik),p)
       do axis=1,3
@@ -871,9 +921,14 @@ contains
       local(:,:,ik)=velocity/(ng*sys%hvol)
     enddo
     !$omp end do
+    if(allocated(x))deallocate(x)
+    if(allocated(p))deallocate(p)
+    if(allocated(rp))deallocate(rp)
+    if(allocated(phase))deallocate(phase)
     call exx_blas_thread_control(0,blas_worker)
     !$omp end parallel
     call exx_blas_thread_control(0,blas_parent)
+    if(alloc_error/=0)call buffer_failure('HSEX worker buffer allocation failed')
     call comm_summation(local,total,size(local),info%icomm_ko)
     curr_decomp(:,1,:,:)=curr_decomp(:,1,:,:)+total
   end subroutine hsex_current_decomposed

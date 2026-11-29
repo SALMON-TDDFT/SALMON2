@@ -75,7 +75,8 @@ contains
     first,nlocal,capacity,tol,eta,closure_tol,apply,w,status,velocity,density_gamma,gamma_tol,prepare,nproc_q, &
     precondition,closure,window_kind,window_time,window_cache,initialize_window,eigh_limit,reuse_limit,trace_fft,trace_limit)
     use communication, only: comm_bcast,comm_summation,comm_get_max,comm_is_root
-    use hsex_screen_math, only: screen_geometry,screen_finite,screen_sites,screen_assemble,screen_transform,screen_channels
+    use hsex_screen_math, only: screen_geometry,screen_finite,screen_sites,screen_assemble, &
+      screen_transform,screen_channels,screen_plane_wave
     use hsex_frozen_response, only: frozen_sources,frozen_solve,frozen_trace,frozen_traces, &
       s_frozen_solution,s_frozen_stats,frozen_background_rate,s_frozen_right_space,frozen_right_reset,frozen_right_bytes
     use hsex_frozen_trace_fft, only: frozen_traces_fft
@@ -338,10 +339,10 @@ contains
           enddo
           optical=0d0
           do ig=1,nb
-            do a=0,ng-1
-              position=dble([mod(a,n(1)),mod(a/n(1),n(2)),a/(n(1)*n(2))])/n
-              optical_vertices(a+1,ig)=exp(cmplx(0d0,2d0*acos(-1d0)*sum(position*optical_g(:,ig)),8))
-            enddo
+            call screen_plane_wave(n,optical_g(:,ig),optical_vertices(:,ig),code)
+            if(code/=0)then
+              status=21;exit qloop
+            endif
           enddo
           do source=1,nk
             command=[2,source];call request();ps=orbitals
@@ -388,10 +389,10 @@ contains
             if(any(2*abs(unit_shift)>=n))then
               status=21;exit qloop
             endif
-            do a=0,ng-1
-              position=dble([mod(a,n(1)),mod(a/n(1),n(2)),a/(n(1)*n(2))])/n
-              vertices(a+1,ig)=exp(cmplx(0d0,2d0*acos(-1d0)*sum(position*unit_shift),8))
-            enddo
+            call screen_plane_wave(n,unit_shift,vertices(:,ig),code)
+            if(code/=0)then
+              status=21;exit qloop
+            endif
           enddo
           call frozen_sources(ps,pt,2d0*[(1d0,a=1,nv)],2d0*[(1d0,a=1,nv)],vertices,u,v,coeff,code)
           if(code/=0)then
@@ -889,10 +890,8 @@ contains
               do gg=1,mm
                 co=blocks(myq)%g(:,gg)+uu
                 if(any(2*abs(co)>=n))code=21
-                do ii=0,ng-1
-                  position=dble([mod(ii,n(1)),mod(ii/n(1),n(2)),ii/(n(1)*n(2))])/n
-                  vertices(ii+1,gg)=exp(cmplx(0d0,2d0*acos(-1d0)*sum(position*co),8))
-                enddo
+                call screen_plane_wave(n,co,vertices(:,gg),ss)
+                code=max(code,ss)
               enddo
               if(code==0)call frozen_sources(ps,pt,2d0*[(1d0,ii=1,nv)],2d0*[(1d0,ii=1,nv)],vertices,u,v,coeff,code)
               if(code==0)then

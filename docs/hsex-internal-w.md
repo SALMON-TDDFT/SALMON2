@@ -1417,3 +1417,34 @@ many-G workload. Small-Si G~14 end-to-end timing differs little, and BLAS remain
 an explicit option for comparison or such workloads. Representative128-column
 component tests with64/128 G show a larger FFT benefit; no universal hardware
 crossover is inferred. Generic non-plane-wave vertices continue to use BLAS.
+
+## Review hardening and separable grid vertices (2026-11-29)
+
+Integer G+fold vertices now use three one-dimensional complex exponential tables
+and their x-fast tensor product. This is the same finite-grid plane wave; no
+spatial, G, k or response-rank truncation is added. Scalar/spinor GS, reduced
+GS, full frozen W and the single-q diagnostic share the helper. Spinor charge
+vertices retain identical copies in both components. General grid lengths are
+supported. The helper validates dimensions/product overflow and uses the scalar
+IEEE-backed finite helpers. Its independent native oracle retains the former
+direct exponential expression, including negative G and reciprocal folds.
+A phase-only benchmark does not imply the same whole-W speedup.
+
+HSEX stage, Hamiltonian action and decomposed-current workers allocate their
+large scratch buffers on entry to the OMP region and release them before exit.
+There is no shared mutable scratch cache. Allocation failures are combined
+across local workers. A nonreturning MPI abort outside the OMP region terminates
+the job if these operator buffers cannot fit: the additional-H callback can run
+on just one owner, so its successful path must not gain a collective. Optical
+head/body buffers and initial dense-H allocations use checked allocation and
+the screening driver's existing collective rejection path.
+
+Static metallic spinor head sample output remains no-clobber. An existing
+`hsex-spinor-head-samples.bin` or `.partial` now rejects collectively during
+initial validation, before H actions. Existing evidence is never silently
+deleted or overwritten; use a new run directory. The exclusive final publication
+still guards races after preflight. Static spinor channels remain duplicates of
+a direct static solve; their equality is not an independent eta convergence test.
+The adopted approximate reduced solver, all physics tolerances, and RT orbital
+counts are unchanged. FD consistency, dense eigenpair threshold calibration,
+and low-local-k BLAS scheduling remain separate work.

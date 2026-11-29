@@ -78,6 +78,7 @@ program test_pipeline
       lo,hi,MPI_COMM_WORLD,rank,np,load_h,first,count,w,status)
   endif
   if(status/=0)then
+    if(rank==0)write(*,'(a,i0)')'SCREEN_REALSPACE_ACTION_CALLS ',action_calls
     print *, 'SCREEN_FAILURE',rank,status
     flush(output_unit)
     call MPI_Abort(MPI_COMM_WORLD,1,err)
