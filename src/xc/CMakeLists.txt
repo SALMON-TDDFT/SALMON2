@@ -37,6 +37,7 @@ if(USE_HSE)
     hsex_k_fft.f90
     ../../tools/hsex/native/q_response.f90
     hsex_screen_math.f90
+    hsex_peierls.f90
     hsex_projection.f90
     hsex_pdep.f90
     hsex_pdep_q.f90
@@ -65,6 +66,7 @@ if(USE_HSE)
     hsex_longwave.f90
     hsex_screen_driver.f90
     hsex_internal.f90
+    hsex_cohsex.f90
     kli_hsex.f90
     exx_blas_threads.f90
     exx_sparse_orbitals.f90

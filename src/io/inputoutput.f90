@@ -288,7 +288,7 @@ contains
       & eta_mask
 
     namelist/functional/ &
-      & hsex_screen_step,hsex_screen_interval,hsex_probe_w,yn_hsex_update_w,yn_hsex_prepare_w, &
+      & hsex_screen_step,hsex_screen_interval,hsex_probe_w,yn_hsex_update_w,yn_hsex_prepare_w,yn_hsex_cohsex, &
       & hsex_frozen_rank,hsex_frozen_qpoint,hsex_frozen_tol,yn_hsex_frozen_reference,yn_hsex_frozen_optical,hsex_frozen_gamma, &
       & hsex_frozen_trace,hsex_frozen_trace_mib,hsex_frozen_parallel,hsex_frozen_precondition, &
       & hsex_frozen_nproc_q,hsex_frozen_closure, &
@@ -775,6 +775,7 @@ contains
     rvv10_b=5.3d0;rvv10_c=.0093d0;rvv10_nq=32
     hse_omega = .11d0 / ulength_from_au ! inverse input length
     yn_hsex_update_w='n'
+    yn_hsex_cohsex='n'
     yn_hsex_prepare_w='n'
     hsex_w_boxes=6
     hsex_w_qgrid=0
@@ -1435,6 +1436,7 @@ contains
 #endif
     call comm_bcast(xc           ,nproc_group_global)
     call comm_bcast(cname        ,nproc_group_global)
+    call comm_bcast(yn_hsex_cohsex,nproc_group_global)
     call comm_bcast(yn_hsex_update_w,nproc_group_global)
     call comm_bcast(yn_hsex_prepare_w,nproc_group_global)
     call comm_bcast(hsex_w_boxes,nproc_group_global)
@@ -1503,6 +1505,7 @@ contains
     call comm_bcast(hsex_probe_w,nproc_group_global)
     call comm_bcast(yn_out_kli_hamiltonian,nproc_group_global)
     call string_lowercase(yn_out_kli_hamiltonian)
+    call string_lowercase(yn_hsex_cohsex)
     call string_lowercase(yn_hsex_update_w)
     call string_lowercase(yn_hsex_prepare_w)
     call string_lowercase(yn_hsex_frozen_reference)
@@ -2646,6 +2649,7 @@ contains
       write(fh_variables_log, *) "# hse_omega (bohr^-1)=", hse_omega
       write(fh_variables_log, *) "# yn_hsex_prepare_w=",yn_hsex_prepare_w
       write(fh_variables_log, *) "# hsex_w_boxes=",hsex_w_boxes
+      write(fh_variables_log, *) "# yn_hsex_cohsex=",yn_hsex_cohsex
       write(fh_variables_log, *) "# yn_hsex_update_w=",yn_hsex_update_w
       write(fh_variables_log, *) "# hsex_w_qgrid=",hsex_w_qgrid
       write(fh_variables_log, *) "# hsex_w_cutoff=",hsex_w_cutoff
@@ -3420,6 +3424,10 @@ contains
     xc_key=xc
     call string_lowercase(xc_key)
     call yn_argument_check(yn_out_kli_hamiltonian)
+    call yn_argument_check(yn_hsex_cohsex)
+    if(yn_hsex_cohsex=='y')then
+      if(kli_mode/='hsex'.or.spin/='unpolarized')error stop 'Delta COHSEX requires unpolarized HSEX RT'
+    endif
     call yn_argument_check(yn_hsex_update_w)
     call yn_argument_check(yn_hsex_reduced_reference)
     if(yn_hsex_reduced_reference=='y'.and.hsex_w_solver/='reduced') &

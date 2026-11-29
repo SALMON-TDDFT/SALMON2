@@ -3,6 +3,7 @@
 ! Only the exchange action is projected. SALMON propagates full grid orbitals.
 module kli_hsex
   use hsex_frozen_full, only: s_frozen_window_cache
+  use hsex_peierls, only: s_peierls_images,s_peierls_table
   implicit none
   private
   public :: hsex_init,hsex_stage,hsex_add,hsex_current,hsex_xc_energy,hsex_induced_energy
@@ -13,6 +14,10 @@ module kli_hsex
   ! Initialization, propagation, current evaluation and checkpoint hooks share
   ! this private state; callers access it only through the public procedures.
   type(s_frozen_window_cache) :: active_window
+  type(s_peierls_images) :: gauge_images
+  type(s_peierls_table) :: gauge_table,gauge_zero
+  real(8),allocatable :: w_reference(:,:),coh_potential(:)
+  logical :: cohsex_enabled=.false.
   real(8),allocatable :: base_vref(:)
   real(8) :: base_eref
   integer :: pair_start
@@ -32,6 +37,25 @@ module kli_hsex
     end subroutine
   end interface
 contains
+  subroutine refresh_coh(info)
+    use structures, only: s_parallel_info
+    use communication, only: comm_summation,comm_is_root
+    use hsex_cohsex, only: cohsex_diagonal
+    use salmon_global, only: hsex_w_scale
+    implicit none
+    type(s_parallel_info),intent(in) :: info
+    real(8),allocatable :: local(:)
+    integer :: status
+    allocate(local(ng),stat=status)
+    if(status/=0)call buffer_failure('Delta COHSEX diagonal allocation failed')
+    ! R=0 is column 1; W already includes the normalized inverse q transform.
+    call cohsex_diagonal(w(:,1),w_reference(:,1),pair_start,ng,hsex_w_scale,local,status)
+    if(status/=0)call buffer_failure('Invalid Delta COHSEX diagonal')
+    call comm_summation(local,coh_potential,ng,info%icomm_ko)
+    if(comm_is_root(info%id_ko))write(*,'(a,2es24.16)')'HSEX_COH_RANGE ', &
+      minval(coh_potential),maxval(coh_potential)
+  end subroutine refresh_coh
+
   subroutine buffer_failure(message)
     use, intrinsic :: iso_fortran_env, only: error_unit
 #ifdef USE_MPI
@@ -87,9 +111,10 @@ contains
   subroutine hsex_init(sys,mg,info,orb,exc,exchange,tbxc,restarting)
     use structures, only: s_dft_system,s_rgrid,s_parallel_info,s_orbital,s_scalar
     use hsex_k_fft, only: hsex_fft_init
+    use hsex_peierls, only: peierls_build,peierls_prepare
     use hsex_frozen_full, only: frozen_window_reset
     use kli_scf, only: kli_check_reference
-    use salmon_global, only: num_kgrid,cval,hsex_w_scale,hsex_screening_w
+    use salmon_global, only: num_kgrid,cval,hsex_w_scale,hsex_screening_w,yn_hsex_cohsex
     use communication, only: comm_is_root
     use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     implicit none
@@ -123,6 +148,11 @@ contains
        dims(8)/=sys%no.or.dims(9)/=sys%nion.or.b<1.or.b>minval(n))error stop 'incompatible HSEX screening grid'
     if(any(mod(n,b)/=0))error stop 'HSEX boxes must divide real-space grid'
     na=b**3
+    cohsex_enabled=yn_hsex_cohsex=='y'
+    if(cohsex_enabled)then
+      if(any(n/=b))error stop 'Delta COHSEX requires one box per real-space grid point'
+      if(comm_is_root(info%id_ko))write(*,'(a)')'HSEX_DELTA_COHSEX point-grid diagonal; one-spin SEX'
+    endif
     allocate(v(ng),translation(3,nk),local_xyz(ng,3),position(3,na),centre(3,na),box(ng))
     read(u)cell,k,ions,v,e,translation
     inquire(unit=u,pos=data_start)
@@ -174,6 +204,11 @@ contains
       enddo
     enddo
     close(u)
+    if(cohsex_enabled)then
+      allocate(w_reference(size(w,1),nk),coh_potential(ng),stat=i)
+      if(i/=0)call buffer_failure('Delta COHSEX reference allocation failed')
+      w_reference=w;coh_potential=0d0
+    endif
     centre=0
     do g=1,ng
       index3=[mod(g-1,n(1)),mod((g-1)/n(1),n(2)),(g-1)/(n(1)*n(2))]
@@ -185,7 +220,11 @@ contains
     do g=1,ng
       local_xyz(g,:)=local_xyz(g,:)-position(:,box(g))
     enddo
-    allocate(reference(nlocal,nk),incoming(nlocal,nk),offset(nk), &
+    call peierls_build(sys%primitive_a,num_kgrid,position,translation,pair_start,nlocal,gauge_images,i)
+    if(i/=0)call buffer_failure('HSEX periodic image construction failed')
+    call peierls_prepare(gauge_images,[0d0,0d0,0d0],gauge_zero,i)
+    if(i/=0)call buffer_failure('HSEX zero-field gauge preparation failed')
+    allocate(reference(nlocal,nk),incoming(nlocal,nk),exchange_kernel(nlocal,nk),offset(nk), &
              sigma(na,na,info%ik_s:info%ik_e),projector(ng,info%ik_s:info%ik_e),current(3))
     vec_k=k
     reference=0
@@ -207,6 +246,8 @@ contains
 
   subroutine hsex_stage(sys,mg,info,orb,ac,stage)
     use structures, only: s_dft_system,s_rgrid,s_parallel_info,s_orbital
+    use hsex_cohsex, only: cohsex_kernel
+    use hsex_peierls, only: peierls_prepare,peierls_moments
     use hsex_k_fft, only: hsex_forward,hsex_backward
     use communication, only: comm_summation
     use exx_blas_threads, only: exx_blas_thread_control
@@ -219,10 +260,14 @@ contains
     real(8),intent(in)::ac(3)
     integer,intent(in)::stage ! 0 incoming, 1 predictor, 2 endpoint, 3 reference
     integer::ik,ib,l,axis,g,first,last,blas_parent(3),blas_worker(3),alloc_error,worker_error
-    complex(8)::z
+    complex(8)::z,f,df(3),d2f(3,3)
+    complex(8),allocatable :: gauged_reference(:,:)
+    integer(8) :: gauge_index
+    integer :: pair
+    real(8) :: coefficient,gauge_energy,gauge_current(3)
     complex(8),allocatable :: p(:,:),hp(:,:),d(:,:)
     complex(8),allocatable::x(:,:),pk(:,:),density(:,:),act(:,:),projected(:,:,:)
-    real(8)::kac(3),vol,reduced(4),local(4)
+    real(8)::kac(3),vol,reduced(4),local(4),sex_energy
     logical::update_phase
     if(stage==0.and.have_endpoint)then
       if(all(ac==endpoint_ac))return ! endpoint stored its density and operator for the next predictor
@@ -232,6 +277,10 @@ contains
     first=info%ik_s;last=info%ik_e
     allocate(pk(na*na,first:last),projected(na,sys%no,first:last),stat=alloc_error)
     if(alloc_error/=0)call buffer_failure('HSEX stage shared buffer allocation failed')
+    if(update_phase)then
+      call peierls_prepare(gauge_images,ac,gauge_table,alloc_error)
+      if(alloc_error/=0)call buffer_failure('HSEX gauge preparation failed')
+    endif
     if(update_phase)offset=exp(cmplx(0d0,matmul(transpose(translation),vec_k(:,1)+ac),8))
     blas_parent=0
 #ifdef HAVE_EXX_OPENBLAS_THREADS
@@ -269,18 +318,36 @@ contains
     if(alloc_error/=0)call buffer_failure('HSEX worker buffer allocation failed')
     projector_ac=ac
     have_projector=.true.
-    allocate(density(size(w,1),nk),act(na*na,first:last))
+    allocate(density(size(w,1),nk),gauged_reference(size(w,1),nk),act(na*na,first:last))
     call hsex_forward(pk,offset,info%icomm_ko,density)
     if(stage==3)reference=density
-    density=density-reference
     if(stage==0.or.stage==2)incoming=density
     if(stage==2)then
       endpoint_ac=ac
       have_endpoint=.true.
     endif
     if(stage==1)density=.5d0*(incoming+density)
+    gauge_energy=0d0;gauge_current=0d0
+    do l=1,nk
+      do pair=1,size(w,1)
+        gauge_index=int(l-1,8)*size(w,1)+pair
+        call peierls_moments(gauge_images,gauge_table,gauge_index,f,df,d2f)
+        gauged_reference(pair,l)=reference(pair,l)*f
+        coefficient=hsex_w_scale*w(pair,l)
+        if(cohsex_enabled)coefficient=hsex_w_scale*w_reference(pair,l)
+        ! Keep the reference energy constant when boundary-image averages are not unit modulus.
+        gauge_energy=gauge_energy+coefficient*(abs(gauged_reference(pair,l))**2-abs(reference(pair,l))**2)
+        gauge_current=gauge_current+2*coefficient*real(reference(pair,l)*df*conjg(density(pair,l)),8)
+      enddo
+    enddo
+    density=density-gauged_reference
     ! Spin degeneracy 2 cancels 1/2 in the energy. Action uses one spin projector.
-    exchange_kernel=-hsex_w_scale*w*density
+    if(cohsex_enabled)then
+      call cohsex_kernel(w,w_reference,density,gauged_reference,hsex_w_scale,exchange_kernel,sex_energy)
+    else
+      exchange_kernel=-hsex_w_scale*w*density
+      sex_energy=sum(real(conjg(density)*exchange_kernel,8))
+    endif
     call hsex_backward(exchange_kernel,offset,info%icomm_ko,act)
     allocate(d(na,na),stat=alloc_error)
     if(alloc_error/=0)call buffer_failure('HSEX sigma buffer allocation failed')
@@ -291,11 +358,12 @@ contains
     if(stage/=2)return
     vol=ng*sys%hvol
     local=0d0
-    local(4)=sum(real(conjg(density)*exchange_kernel,8))
+    local(1:3)=gauge_current/vol
+    local(4)=sex_energy+gauge_energy
     ! Differentiate the lattice phase in R space. The k sum is precisely
-    ! conjg(density+reference), already available on this pair owner.
+    ! conjg(density+gauged_reference), already available on this pair owner.
     do l=1,nk
-      z=sum(exchange_kernel(:,l)*conjg(density(:,l)+reference(:,l)))
+      z=sum(exchange_kernel(:,l)*conjg(density(:,l)+gauged_reference(:,l)))
       local(1:3)=local(1:3)-2*aimag(z)*translation(:,l)/vol
     enddo
     blas_parent=0
@@ -315,6 +383,11 @@ contains
       call zgemm('N','N',na,sys%no,na,(1d0,0d0),sigma(:,:,ik),na, &
         projected(:,:,ik),na,(0d0,0d0),hp,na)
       x=reshape(orb%zwf(mg%is(1):mg%ie(1),mg%is(2):mg%ie(2),mg%is(3):mg%ie(3),1,:,ik,1),[ng,sys%no])
+      if(cohsex_enabled)then
+        do g=1,ng
+          local(4)=local(4)+2*sys%hvol*coh_potential(g)*sum(abs(x(g,:))**2)/nk
+        enddo
+      endif
       do g=1,ng
         z=sum(conjg(x(g,:)*projector(g,ik))*hp(box(g),:))
         local(1:3)=local(1:3)+4*aimag(z)*(local_xyz(g,:)+position(:,box(g)))/(nk*vol)
@@ -330,6 +403,52 @@ contains
     call comm_summation(local,reduced,4,info%icomm_ko)
     current=reduced(1:3);exchange_energy=reduced(4)
   end subroutine
+
+  subroutine gauge_kernel(axis,moment,kernel,shift)
+    use hsex_peierls, only: peierls_prepare,peierls_moments
+    use salmon_global, only: hsex_w_scale
+    implicit none
+    integer,intent(in) :: axis,moment
+    complex(8),intent(out) :: kernel(:,:)
+    real(8),optional,intent(in) :: shift
+    type(s_peierls_table) :: probe,shifted
+    complex(8) :: f,df(3),d2f(3,3),f0,df0(3),d2f0(3,3),self,base,rphase,first
+    real(8) :: ac(3),coefficient
+    integer :: pair,l,code
+    integer(8) :: index
+    if(present(shift))then
+      ac=0d0;ac(axis)=shift
+      call peierls_prepare(gauge_images,ac,probe,code)
+      if(code/=0)call buffer_failure('HSEX probe gauge preparation failed')
+      call peierls_prepare(gauge_images,projector_ac+ac,shifted,code)
+      if(code/=0)call buffer_failure('HSEX shifted gauge preparation failed')
+    endif
+    do l=1,nk
+      rphase=cmplx(0d0,translation(axis,l),8)
+      do pair=1,size(w,1)
+        index=int(l-1,8)*size(w,1)+pair
+        call peierls_moments(gauge_images,gauge_table,index,f,df,d2f)
+        coefficient=hsex_w_scale*w(pair,l)
+        if(cohsex_enabled)coefficient=hsex_w_scale*w_reference(pair,l)
+        base=coefficient*reference(pair,l)
+        self=exchange_kernel(pair,l)-base*f
+        if(present(shift))then
+          call peierls_moments(gauge_images,probe,index,f0,df0,d2f0)
+          call peierls_moments(gauge_images,shifted,index,f,df,d2f)
+          kernel(pair,l)=self*f0+base*f
+        else
+          call peierls_moments(gauge_images,gauge_zero,index,f0,df0,d2f0)
+          first=self*df0(axis)+base*df(axis)
+          if(moment==1)then
+            kernel(pair,l)=rphase*exchange_kernel(pair,l)+first
+          else
+            kernel(pair,l)=rphase**2*exchange_kernel(pair,l)+2*rphase*first &
+              +self*d2f0(axis,axis)+base*d2f(axis,axis)
+          endif
+        endif
+      enddo
+    enddo
+  end subroutine gauge_kernel
 
   subroutine hsex_add(sys,mg,info,orb,hpsi)
     use structures, only: s_dft_system,s_rgrid,s_parallel_info,s_orbital
@@ -363,6 +482,7 @@ contains
       do ib=1,sys%no
         associate(h=>hpsi%zwf(mg%is(1):mg%ie(1),mg%is(2):mg%ie(2),mg%is(3):mg%ie(3),1,ib,ik,1))
           h=h+reshape(conjg(projector(:,ik))*hp(box,ib)/sys%hvol,n)
+          if(cohsex_enabled)h=h+reshape(coh_potential*x(:,ib),n)
         end associate
       enddo
     enddo
@@ -447,9 +567,7 @@ contains
     axis=hsex_coherent_axis
     allocate(kernel(size(w,1),nk),act(na*na,info%ik_s:info%ik_e),derivative(na,na,2,info%ik_s:info%ik_e))
     do moment=1,2
-      do l=1,nk
-        kernel(:,l)=exchange_kernel(:,l)*cmplx(0d0,translation(axis,l),8)**moment
-      enddo
+      call gauge_kernel(axis,moment,kernel)
       call hsex_backward(kernel,offset,info%icomm_ko,act)
       do ik=info%ik_s,info%ik_e
         derivative(:,:,moment,ik)=reshape(act(:,ik),[na,na])
@@ -458,7 +576,8 @@ contains
     enddo
     allocate(shifted_sigma(na,na,2,info%ik_s:info%ik_e))
     do side=1,2
-      call hsex_backward(exchange_kernel,offset*exp(cmplx(0d0,merge(-delta,delta,side==1),8)*translation(axis,:)), &
+      call gauge_kernel(axis,0,kernel,merge(-delta,delta,side==1))
+      call hsex_backward(kernel,offset*exp(cmplx(0d0,merge(-delta,delta,side==1),8)*translation(axis,:)), &
         info%icomm_ko,act)
       do ik=info%ik_s,info%ik_e
         shifted_sigma(:,:,side,ik)=reshape(act(:,ik),[na,na])
@@ -537,9 +656,7 @@ contains
     if(yn_hsex_frozen_optical=='y')then
       allocate(kernel(size(w,1),nk),act(na*na,info%ik_s:info%ik_e),derivative(na,na,3,info%ik_s:info%ik_e))
       do axis=1,3
-        do l=1,nk
-          kernel(:,l)=exchange_kernel(:,l)*cmplx(0d0,translation(axis,l),8)
-        enddo
+        call gauge_kernel(axis,1,kernel)
         call hsex_backward(kernel,offset,info%icomm_ko,act)
         do ik=info%ik_s,info%ik_e
           derivative(:,:,axis,ik)=reshape(act(:,ik),[na,na])
@@ -573,6 +690,7 @@ contains
     call hsex_save_internal(trim(path),'HXT1',step,sys,mg,info,boxes,nelec/2,base_vref,base_eref, &
       empty,empty,pair_start,next_w)
     call move_alloc(next_w,w)
+    if(cohsex_enabled)call refresh_coh(info)
     have_endpoint=.false.
     call system_clock(finished)
     if(comm_is_root(info%id_ko))write(*,'(a,i10,2es20.10)') &
@@ -608,6 +726,7 @@ contains
       call project_grid(reshape(vector,[ng,1]),frame_projector(:,slot),projected)
       call zgemm('N','N',na,1,na,(1d0,0d0),frame_sigma(:,:,slot),na,projected,na,(0d0,0d0),acted,na)
       action(:,1)=conjg(frame_projector(:,slot))*acted(box,1)/sys%hvol
+      if(cohsex_enabled)action(:,1)=action(:,1)+coh_potential*vector
       if(.not.screen_finite(action))return
       status=0
     end subroutine
@@ -663,9 +782,7 @@ contains
     boxes=nint(real(na,8)**(1d0/3d0))
     allocate(kernel(size(w,1),nk),act(na*na,info%ik_s:info%ik_e),derivative(na,na,3,info%ik_s:info%ik_e))
     do axis=1,3
-      do l=1,nk
-        kernel(:,l)=exchange_kernel(:,l)*cmplx(0d0,translation(axis,l),8)
-      enddo
+      call gauge_kernel(axis,1,kernel)
       call hsex_backward(kernel,offset,info%icomm_ko,act)
       do ik=info%ik_s,info%ik_e
         derivative(:,:,axis,ik)=reshape(act(:,ik),[na,na])
@@ -691,6 +808,7 @@ contains
     call hsex_save_internal(trim(path),'HXP1',step,sys,mg,info,boxes,nelec/2,vref,eref, &
       eigen,pop,pair_start,next_w)
     call move_alloc(next_w,w)
+    if(cohsex_enabled)call refresh_coh(info)
     have_endpoint=.false.
     call system_clock(clock_done)
     times=dble([clock_prepared-clock_start,clock_computed-clock_prepared,clock_done-clock_computed, &
@@ -754,6 +872,7 @@ contains
       if(.not.(maxval(abs(values(:,ik)-weighted_occ(:,ik)/sys%wtk(ik)))<1d-6))error stop 'pump W occupations mismatch'
     enddo
     close(u)
+    if(cohsex_enabled)call refresh_coh(info)
     have_endpoint=.false.
   end subroutine
 
@@ -766,15 +885,20 @@ contains
     integer,intent(in) :: step
     type(s_dft_system),intent(in) :: sys
     type(s_parallel_info),intent(in) :: info
-    real(8),allocatable :: piece(:),whole(:)
+    real(8),allocatable :: piece(:),whole(:),base_whole(:)
     complex(8),allocatable :: cpiece(:),cwhole(:)
     integer :: u,ios,ik,last
     if(.not.allocated(w))return
     allocate(piece(na*na),whole(na*na),cpiece(na*na),cwhole(na*na))
+    if(cohsex_enabled)then
+      allocate(base_whole(na*na),stat=ios)
+      if(ios/=0)call buffer_failure('COHSEX checkpoint buffer allocation failed')
+    endif
     last=pair_start+size(w,1)-1;ios=0
     if(comm_is_root(info%id_ko))then
       open(newunit=u,file=trim(dir)//'hsex-active.bin',status='replace',access='stream',form='unformatted',iostat=ios)
-      if(ios==0)write(u,iostat=ios)'HXC3',step,na,nk,sys%primitive_a,vec_k,translation,xc0,base_eref,base_vref, &
+      if(ios==0)write(u,iostat=ios)merge('HXC4','HXC3',cohsex_enabled),step,na,nk, &
+        sys%primitive_a,vec_k,translation,xc0,base_eref,base_vref, &
         hsex_w_scale
     endif
     call comm_bcast(ios,info%icomm_ko,0)
@@ -785,6 +909,11 @@ contains
       call comm_summation(piece,whole,na*na,info%icomm_ko,0)
       call comm_summation(cpiece,cwhole,na*na,info%icomm_ko,0)
       if(comm_is_root(info%id_ko))write(u,iostat=ios)whole,cwhole
+      if(cohsex_enabled)then
+        piece=0d0;piece(pair_start:last)=w_reference(:,ik)
+        call comm_summation(piece,base_whole,na*na,info%icomm_ko,0)
+        if(comm_is_root(info%id_ko).and.ios==0)write(u,iostat=ios)base_whole
+      endif
       call comm_bcast(ios,info%icomm_ko,0)
       if(ios/=0)error stop 'cannot write active W checkpoint'
     enddo
@@ -824,9 +953,10 @@ contains
       if(ios==0)then
         read(u,iostat=ios)magic,dims,cell,k,r,saved_xc,saved_e,saved_v
         saved_scale=1d0 ! Legacy HXC2 checkpoints were always unscaled.
-        if(ios==0.and.magic=='HXC3')read(u,iostat=ios)saved_scale
+        if(ios==0.and.(magic=='HXC3'.or.magic=='HXC4'))read(u,iostat=ios)saved_scale
         if(ios==0)then
-          if((magic/='HXC2'.and.magic/='HXC3').or.any(dims/=[step,na,nk]))ios=1
+          if((magic/='HXC2'.and.magic/='HXC3'.and.magic/='HXC4').or.any(dims/=[step,na,nk]))ios=1
+          if((magic=='HXC4').neqv.cohsex_enabled)ios=1
           if(.not.ieee_is_finite(saved_scale))then
             ios=1
           else
@@ -852,9 +982,20 @@ contains
            .not.ieee_is_finite(aimag(cwhole(j))))error stop 'nonfinite active W checkpoint'
       enddo
       new_w(:,ik)=whole(pair_start:last);new_ref(:,ik)=cwhole(pair_start:last)
+      if(cohsex_enabled)then
+        if(comm_is_root(info%id_ko))read(u,iostat=ios)whole
+        call comm_bcast(ios,info%icomm_ko,0)
+        if(ios/=0)error stop 'truncated COHSEX reference checkpoint'
+        call comm_bcast(whole,info%icomm_ko,0)
+        do j=1,na*na
+          if(.not.ieee_is_finite(whole(j)))error stop 'nonfinite COHSEX reference checkpoint'
+        enddo
+        w_reference(:,ik)=whole(pair_start:last)
+      endif
     enddo
     if(comm_is_root(info%id_ko))close(u)
     call move_alloc(new_w,w);call move_alloc(new_ref,reference);xc0=saved_xc
+    if(cohsex_enabled)call refresh_coh(info)
     have_endpoint=.false.
     call hsex_stage(sys,mg,info,orb,sys%vec_Ac,2)
     if(comm_is_root(info%id_ko))write(*,*)'HSEX_ACTIVE_W_RESTORED step=',step
@@ -888,9 +1029,7 @@ contains
     ! Retain the original (pre-Hermitianization) R-space kernel. Recovering it
     ! from sigma loses finite-A Nyquist terms on even electronic meshes.
     do axis=1,3
-      do l=1,nk
-        kernel(:,l)=exchange_kernel(:,l)*cmplx(0d0,translation(axis,l),8)
-      enddo
+      call gauge_kernel(axis,1,kernel)
       call hsex_backward(kernel,offset,info%icomm_ko,act)
       do ik=first,last
         dk(:,:,axis,ik)=reshape(act(:,ik),[na,na])

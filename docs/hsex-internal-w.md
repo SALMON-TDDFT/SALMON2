@@ -1448,3 +1448,93 @@ a direct static solve; their equality is not an independent eta convergence test
 The adopted approximate reduced solver, all physics tolerances, and RT orbital
 counts are unchanged. FD consistency, dense eigenpair threshold calibration,
 and low-local-k BLAS scheduling remain separate work.
+
+
+### Experimental point-grid Delta COHSEX (2026-11-29)
+
+`yn_hsex_cohsex='y'` in `&functional` changes the added operator to
+
+```
+K = -s [ W (P-P0) + (W-W0) P0 ]
+Vcoh(r) = s/2 [W(r,r)-W0(r,r)]
+Delta Sigma = K + Vcoh
+```
+
+P is the one-spin occupied projector, s is `hsex_w_scale`, and W0/P0 remain
+initial references. Fixed W gives exactly the existing induced exchange.
+W changes at P=P0 still produce background SEX and COH. No empty RT states
+are introduced. COH is included in the grid action and frozen-pair callback;
+being local, it adds no explicit nonlocal current term.
+
+Initial support requires one box per grid point (`b=Nr` on a cubic grid).
+The R=0 diagonal then is the point diagonal of the existing finite-grid W,
+including its cutoff and Gamma approximation. It is NOT generally valid to
+use a coarse double-box average as a point Coulomb-hole diagonal. Such input
+is rejected. The diagonal vector is summed over distributed pair owners;
+W0 remains pair-distributed, adding one local W-sized reference allocation.
+
+At fixed W, the spin-summed correction energy is
+
+```
+Esex = -s sum[W |D|^2 + (W-W0) (2 Re(P0* D) + |P0|^2)]
+Ecoh = 2 integral Vcoh(r) n_spin(r) dr,   D=P-P0.
+```
+
+The reference constant is independent of W. This energy is an instantaneous
+fixed-W primitive; changing W does work, so it is not a conserved GW energy.
+HXC4 checkpoints preserve W0 as well as active W/P0. HXC2/HXC3 remain supported
+with the mode disabled and are explicitly incompatible with this mode.
+
+Initial verification is an operator and short-time integration test, not a
+converged prediction of band-gap renormalization or an exciton spectrum.
+Use matching equilibrium/update screening conventions before interpreting
+Delta W. See `docs/plans/2026-11-29-delta-cohsex.md` for subsequent milestones.
+
+### Periodic reference gauge links
+
+The HSEX reference counterterm uses periodic point-pair displacements in the
+Born–von Kármán supercell. For box centres `r_a`, `r_b` and a stored translation
+`R`, let `D = R - r_a + r_b`. The geometry cache finds all shortest vectors
+`D + L`, where `L` is a supercell translation, using the Cartesian lattice
+metric. Equal-distance images receive equal weights. Component-wise rounding
+in a nonorthogonal cell is not a nearest-image prescription.
+
+The additional link factor is `F(A) = average_L exp(i A.L)`. It multiplies the
+stored zero-field reference density; the existing projector and lattice phases
+supply `exp(i A.D)`. Thus the reference operator uses the same periodic image
+convention before and after spatial inversion. At `A=0`, `F=1`, so the stored W
+and reference density representation are unchanged. Restart geometry rebuilds
+the image cache; no new checkpoint fields are required. Restart trajectories
+from an older executable can change at finite A because the gauge bug is fixed.
+
+For a one-spin projected density `P`, reference `P0`, and reference coefficient
+`Wr` (`W` for induced SEX, initial `W0` for Delta COHSEX), the fixed-W exchange
+energy primitive is
+
+```
+E_SEX = -sum(W*abs(P)**2) + 2*real(sum(Wr*P0*F*conjg(P)))
+        -sum(Wr*abs(P0)**2).
+```
+
+The final term remains independent of A. In particular, averaging degenerate
+images can make `abs(F)` smaller than one; replacing the final term with
+`-sum(Wr*abs(P0*F)**2)` introduces a spurious field-dependent scalar energy.
+The Hamiltonian variation and the number current `dE/dA/volume` are tested
+against this same primitive. The current includes the derivative of F in
+addition to the existing cell and lattice phase terms. Projected currents and
+frozen-response first/second derivatives use the corresponding image moments.
+The coherent finite-shift operator uses the same image averages, rather than
+shifting only the stored lattice translation.
+
+The cache is local to each MPI pair owner. It stores CSR image indices and
+reuses a small bank of distinct supercell shifts, so exponential functions are
+evaluated once per distinct image shift at each A, rather than once per pair.
+The geometry cache scales with the locally owned W entries. Its allocation and
+image-search failures abort the MPI job through the existing failure path;
+finite-value checks use scalar IEEE inquiries.
+
+Native regression tests cover affine spatial inversion across cell boundaries,
+metric image selection in a skew cell, degenerate-image derivatives, NaN/Inf
+rejection, energy/current and Hamiltonian/energy identities, and restart with a
+different initial W reference. These are consistency tests, not convergence of
+an optical spectrum or validation of the many-body approximation.

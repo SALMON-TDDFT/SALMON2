@@ -6,6 +6,7 @@ parser=argparse.ArgumentParser(description='Check actual HSEX current against fi
 parser.add_argument('--build',type=Path,required=True)
 parser.add_argument('--ranks',type=int,nargs='+',default=[1,4])
 parser.add_argument('--report',type=Path)
+parser.add_argument('--cohsex',action='store_true',help='Test point-grid Delta COHSEX after changing W.')
 args=parser.parse_args()
 build=args.build.resolve()
 work=tempfile.TemporaryDirectory(prefix='hsex-energy-current-')
@@ -69,6 +70,41 @@ endif
 call MPI_Finalize(ierr)
 end program
 '''
+if args.cohsex:
+ driver=driver.replace('only:num_kgrid,cval','only:num_kgrid,cval,yn_hsex_cohsex')
+ driver=driver.replace('hsex_current,hsex_induced_energy',
+  'hsex_current,hsex_induced_energy,hsex_replace_w,hsex_add,hsex_checkpoint,hsex_restore')
+ driver=driver.replace('type(s_scalar)::xc',
+  'type(s_scalar)::xc\ntype(s_orbital)::hx\ncharacter(16)::mode')
+ driver=driver.replace('real(8)::a(3)', 'real(8)::eigen(2,4),occ(2,4)\nreal(8)::a(3)')
+ driver=driver.replace('num_kgrid=[4,1,1];cval=1d0',
+  "num_kgrid=[4,1,1];cval=1d0;yn_hsex_cohsex='y'\nallocate(sys%wtk(4));sys%wtk=.25d0")
+ driver=driver.replace('do i=info%ik_s,info%ik_e\n orb%zwf(:,:,:,1,:,i,1)=reshape(excited',
+  "eigen=0d0;occ=0d0\ncall hsex_replace_w('updated-w.bin',1,sys,mg,info,eigen,occ)\ndo i=info%ik_s,info%ik_e\n orb%zwf(:,:,:,1,:,i,1)=reshape(excited")
+ driver=driver.replace('call hsex_stage(sys,mg,info,orb,a,2);j=0d0;',
+  "call get_command_argument(1,mode)\nsys%vec_Ac=a\n"+
+  "if(mode=='restart')call hsex_restore('',7,sys,mg,info,orb)\n"+
+  "call hsex_stage(sys,mg,info,orb,a,2);j=0d0;")
+ driver=driver.replace('do d=1,3', """sys%vec_Ac=a
+if(mode/='restart')call hsex_checkpoint('',7,sys,info)
+call hsex_restore('',7,sys,mg,info,orb)
+if(abs(hsex_induced_energy()-e0)>1d-12)error stop 'COHSEX checkpoint energy'
+hx=orb;hx%zwf=0d0
+call hsex_add(sys,mg,info,orb,hx)
+block
+ real(8)::local,total,ep,em,eps
+ eps=1d-5
+ local=4*sys%hvol*real(sum(conjg(orb%zwf)*hx%zwf),8)/sys%nk
+ call MPI_Allreduce(local,total,1,MPI_DOUBLE_PRECISION,MPI_SUM,MPI_COMM_WORLD,ierr)
+ orb%zwf=orb%zwf*(1+eps)
+ call hsex_stage(sys,mg,info,orb,a,2);ep=hsex_induced_energy()
+ orb%zwf=orb%zwf*(1-eps)/(1+eps)
+ call hsex_stage(sys,mg,info,orb,a,2);em=hsex_induced_energy()
+ if(abs((ep-em)/(2*eps)-total)>1d-8)error stop 'COHSEX action-energy derivative'
+ orb%zwf=orb%zwf/(1-eps)
+ call hsex_stage(sys,mg,info,orb,a,2)
+end block
+do d=1,3""")
 (tmp/'driver.f90').write_text(driver)
 rng=np.random.default_rng(20261112)
 initial=[];excited=[]
@@ -79,15 +115,26 @@ initial=np.stack(initial,axis=2);excited=np.stack(excited,axis=2)
 with (tmp/'orbitals.bin').open('wb') as f:
  initial.ravel(order='F').astype('c16').tofile(f);excited.ravel(order='F').astype('c16').tofile(f)
 mesh=np.array([4,1,1]);indices=np.array([[i,0,0] for i in range(4)]);R=np.where(2*indices>=mesh,indices-mesh,indices)*np.array([3.,3.5,4.])
-k=indices*2*np.pi/mesh/np.array([3.,3.5,4.])+np.array([.03,.02,-.01]);na=8
+k=indices*2*np.pi/mesh/np.array([3.,3.5,4.])+np.array([.03,.02,-.01]);na=64 if args.cohsex else 8
 z=rng.normal(size=(4,na,na));w=np.empty_like(z)
 for l in range(4):w[l]=.2+.01*(z[l]+z[(-l)%4].T)
 with (tmp/'hsex-w.bin').open('wb') as f:
- f.write(b'HXT1');np.array([4,4,4,4,1,1,2,2,1],dtype='i4').tofile(f)
+ f.write(b'HXT1');np.array([4,4,4,4,1,1,(4 if args.cohsex else 2),2,1],dtype='i4').tofile(f)
  for v in (np.diag([3.,3.5,4.]),k,np.zeros(3),np.zeros(64),[1.],R,w):np.asarray(v,dtype='f8').tofile(f)
 # w is symmetric under pair transpose and R reversal; flatten each matrix in F order.
 with (tmp/'hsex-w.bin').open('r+b') as f:
  f.seek(40+8*(9+12+3+64+1+12));np.concatenate([m.ravel(order='F') for m in w]).astype('f8').tofile(f)
+if args.cohsex:
+ data=bytearray((tmp/'hsex-w.bin').read_bytes());data[:4]=b'HXP1'
+ header=40+8*(9+12+3+64+1+12)
+ # Finite symmetric perturbation; a nonuniform local COH is included.
+ updated=w.copy()
+ for l in range(4):
+  updated[l]+=.03
+  if l==0:updated[l]+=np.diag(np.linspace(.01,.09,na))
+ data[header:]=np.concatenate([m.ravel(order='F') for m in updated]).astype('f8').tobytes()
+ with (tmp/'updated-w.bin').open('wb') as f:
+  f.write(data);np.array([1,2],dtype='i4').tofile(f);np.zeros(16,dtype='f8').tofile(f)
 original=shlex.split((build/'src/CMakeFiles/salmon.dir/link.txt').read_text());link_args=[];skip=False
 for item in original[1:]:
  if skip:skip=False;continue
@@ -102,14 +149,26 @@ for tree in (build,tmp):subprocess.run(['python3',str(checker),'--object-tree',s
 subprocess.run([original[0],*link_args,str(tmp/'driver.o'),'-o',str(tmp/'test')],cwd=tmp,check=True)
 env=dict(os.environ,OMP_NUM_THREADS='12',OPENBLAS_NUM_THREADS='1',VECLIB_MAXIMUM_THREADS='1')
 records=[]
+initial_w=(tmp/'hsex-w.bin').read_bytes()
 for ranks in args.ranks:
+ (tmp/'hsex-w.bin').write_bytes(initial_w)
  subprocess.run(['mpiexec','-n',str(ranks),str(tmp/'test')],cwd=tmp,env=env,check=True)
  data=np.fromfile(tmp/'energy-current.bin','f8');j=data[:3];e0=data[3];e=data[4:].reshape((3,3,2),order='F')
  fd=(e[:,:,1]-e[:,:,0])/(42*2*np.array([1e-3,1e-4,1e-5]))
  error=np.max(abs(fd-j[:,None]),axis=0)
- record=dict(ranks=ranks,omp=12,J_number=j.tolist(),E_exchange=e0,deltas=[1e-3,1e-4,1e-5],energy_derivative=fd.tolist(),max_error=error.tolist(),relative_error=float(error[-1]/max(abs(j))),charge_current_convention='J_charge=-J_number; J_charge=-dE/dA/volume; volume=42')
+ record=dict(cohsex=args.cohsex,ranks=ranks,omp=12,J_number=j.tolist(),E_exchange=e0,deltas=[1e-3,1e-4,1e-5],energy_derivative=fd.tolist(),max_error=error.tolist(),relative_error=float(error[-1]/max(abs(j))),charge_current_convention='J_charge=-J_number; J_charge=-dE/dA/volume; volume=42')
  print(json.dumps(record),flush=True)
  assert error[-1]<1e-9 and error[-1]/max(abs(j))<1e-6
+ if args.cohsex:
+  # Start a fresh process with a deliberately different initial W0. Restoring
+  # HXC4 must recover the saved W0, not retain this new in-memory reference.
+  changed=bytearray(initial_w)
+  changed[header:]=(tmp/'updated-w.bin').read_bytes()[header:header+4*na*na*8]
+  (tmp/'hsex-w.bin').write_bytes(changed)
+  subprocess.run(['mpiexec','-n',str(ranks),str(tmp/'test'),'restart'],cwd=tmp,env=env,check=True)
+  restarted=np.fromfile(tmp/'energy-current.bin','f8')
+  np.testing.assert_allclose(restarted,data,rtol=0,atol=2e-12)
+  record['restart_with_different_initial_W0']='PASS'
  records.append(record)
 print('HSEX_EXCHANGE_ENERGY_CURRENT_PASS')
 

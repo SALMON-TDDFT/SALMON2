@@ -124,7 +124,7 @@ module salmon_global
   integer :: rvv10_nq
   real(8) :: hse_omega ! Short-range screening, always in bohr^-1
   character(1) :: yn_hse_wannier
-  character(1) :: yn_hsex_update_w,yn_hsex_prepare_w
+  character(1) :: yn_hsex_update_w,yn_hsex_prepare_w,yn_hsex_cohsex
   integer :: hsex_w_qgrid(3),hsex_w_boxes
   character(1) :: yn_hsex_head_only
   real(8) :: hsex_w_cutoff,hsex_w_eta,hsex_w_head_tol,hsex_w_eta_tol

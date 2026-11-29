@@ -317,10 +317,26 @@ if(USE_HSE AND NOT CMAKE_CROSSCOMPILING)
           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_lattice_velocity.py
             --build ${CMAKE_BINARY_DIR} --ranks 1)
         set_tests_properties(hsex_lattice_velocity PROPERTIES LABELS "xc;hsex;integration" TIMEOUT 120)
+        add_test(NAME hsex_periodic_peierls
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_reference_inversion.py
+            --build ${CMAKE_BINARY_DIR} --geometry --ranks 1)
+        set_tests_properties(hsex_periodic_peierls PROPERTIES LABELS "xc;hsex;unit" TIMEOUT 120)
+        add_test(NAME hsex_reference_inversion
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_reference_inversion.py
+            --build ${CMAKE_BINARY_DIR})
+        set_tests_properties(hsex_reference_inversion PROPERTIES LABELS "xc;hsex;integration" TIMEOUT 120 PROCESSORS 4)
+        add_test(NAME hsex_reference_inversion_coarse
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_reference_inversion.py
+            --build ${CMAKE_BINARY_DIR} --boxes 2)
+        set_tests_properties(hsex_reference_inversion_coarse PROPERTIES LABELS "xc;hsex;integration" TIMEOUT 120 PROCESSORS 4)
         add_test(NAME hsex_exchange_energy_current
           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_exchange_energy_current.py
             --build ${CMAKE_BINARY_DIR})
         set_tests_properties(hsex_exchange_energy_current PROPERTIES LABELS "xc;hsex;integration" TIMEOUT 120 PROCESSORS 4)
+        add_test(NAME hsex_cohsex_energy_current
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_exchange_energy_current.py
+            --build ${CMAKE_BINARY_DIR} --cohsex)
+        set_tests_properties(hsex_cohsex_energy_current PROPERTIES LABELS "xc;hsex;integration" TIMEOUT 120 PROCESSORS 4)
         add_test(NAME hsex_grid_velocity
           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_grid_velocity.py
             --build ${CMAKE_BINARY_DIR})

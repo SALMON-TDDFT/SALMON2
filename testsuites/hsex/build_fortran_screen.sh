@@ -24,7 +24,10 @@ $fc $flags -c "$root/src/common/hsex_update_schedule.f90" -o update_schedule.o
 $fc $flags -c "$root/src/misc/nvtx_wrapper.f90" -o nvtx.o
 $fc $flags -c "$root/src/parallel/communication.f90" -o comm.o
 $fc $flags $native_flags -c "$root/tools/hsex/native/q_response.f90" -o q.o
+$fc $flags -c "$root/src/xc/hsex_cohsex.f90" -o cohsex.o
 $fc $flags -c "$root/src/xc/hsex_screen_math.f90" -o math.o
+$fc $flags -c "$root/src/xc/hsex_peierls.f90" -o peierls.o
+$fc $flags -c "$root/testsuites/hsex/fortran_peierls.f90" -o test_peierls.o
 $fc $flags -c "$root/src/xc/hsex_frozen_window.f90" -o window.o
 $fc $flags -c "$root/src/xc/hsex_frozen_eigh.f90" -o frozen_eigh.o
 $fc $flags -c "$root/src/xc/hsex_frozen_response.f90" -o frozen.o
@@ -94,7 +97,9 @@ $fc $flags -c "$root/testsuites/hsex/fortran_frozen_traces.f90" -o test_traces.o
 $fc $flags -c "$root/testsuites/hsex/fortran_frozen_trace_fft.f90" -o test_trace_fft.o
 $fc $flags -c "$root/testsuites/hsex/fortran_frozen_eigh.f90" -o test_eigh.o
 $fc $flags -c "$root/testsuites/hsex/fortran_grid_phase.f90" -o test_grid_phase.o
+$fc $flags -c "$root/testsuites/hsex/fortran_cohsex.f90" -o test_cohsex.o
 python3 "$root/tools/check_forbidden_eigensolvers.py" --object-tree "$out"
+$fc $flags cohsex.o test_cohsex.o -o cohsex
 $fc $flags math.o test_grid_phase.o $blas -o grid_phase
 $fc $flags math.o window.o frozen_eigh.o frozen.o test_eigh.o $blas -o frozen_eigh
 $fc $flags math.o window.o frozen_eigh.o frozen.o test_traces.o $blas -o frozen_traces
@@ -119,6 +124,8 @@ $fc $flags test_inverse.o math.o $blas -o dielectric_inverse
 $fc $flags test_pdep.o pdep.o math.o $blas -o pdep
 
 $fc $flags test_pdep_q.o pdep_q.o pdep.o sternheimer.o math.o comm.o nvtx.o memory.o $blas -o pdep_q
+
+$fc $flags test_peierls.o peierls.o math.o $blas -o peierls
 
 $fc $flags test_gamma_optical.o longwave.o math.o $blas -o gamma_optical
 
@@ -161,3 +168,7 @@ print('window_matrix SHA256 verified')
 HASH_CHECK
 
 ./grid_phase
+
+./cohsex
+
+./peierls
