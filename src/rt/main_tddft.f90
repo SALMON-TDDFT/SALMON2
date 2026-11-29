@@ -30,6 +30,7 @@ use write_sub, only: write_response_0d,write_response_3d,write_pulse_0d,write_pu
 use initialization_rt_sub
 #ifdef USE_HSE
 use hsex_sternheimer_optical, only: sternheimer_optical_probe
+use kli_hsex, only: hsex_gauge_report
 #endif
 use checkpoint_restart_sub
 use jellium, only: check_condition_jm
@@ -173,6 +174,10 @@ call fapp_stop('time_evol',1,0) ! performance profiling
 
 close(030) ! laser
 
+
+#ifdef USE_HSE
+if(kli_mode=='hsex')call hsex_gauge_report(info,'final',min(itt,nt))
+#endif
 
 !--------------------------------- end of time-evolution
 

@@ -8,6 +8,7 @@ module kli_hsex
   private
   public :: hsex_init,hsex_stage,hsex_add,hsex_current,hsex_xc_energy,hsex_induced_energy
   public :: hsex_snapshot,hsex_replace_w,hsex_current_decomposed,hsex_update_internal,hsex_checkpoint,hsex_restore
+  public :: hsex_gauge_report
   public :: hsex_update_frozen
   public :: hsex_probe_coherent
   ! Deliberately shared Hamiltonian framework state for the active SALMON system.
@@ -26,6 +27,7 @@ module kli_hsex
   integer,allocatable :: box(:)
   integer :: na,ng,nk
   real(8) :: xc0,exchange_energy=0d0,projector_ac(3),endpoint_ac(3)
+  real(8) :: gauge_max_attenuation=0d0
   logical :: have_projector=.false.,have_endpoint=.false.
   interface
     subroutine zgemm(transa,transb,m,n,k,alpha,a,lda,b,ldb,beta,c,ldc)
@@ -227,8 +229,9 @@ contains
     allocate(reference(nlocal,nk),incoming(nlocal,nk),exchange_kernel(nlocal,nk),offset(nk), &
              sigma(na,na,info%ik_s:info%ik_e),projector(ng,info%ik_s:info%ik_e),current(3))
     vec_k=k
-    reference=0
+    reference=0;gauge_max_attenuation=0d0
     call hsex_stage(sys,mg,info,orb,[0d0,0d0,0d0],3)
+    call hsex_gauge_report(info,'initial')
   end subroutine
 
   subroutine project_grid(x,f,p)
@@ -263,7 +266,7 @@ contains
     complex(8)::z,f,df(3),d2f(3,3)
     complex(8),allocatable :: gauged_reference(:,:)
     integer(8) :: gauge_index
-    integer :: pair
+    integer :: pair,multiplicity
     real(8) :: coefficient,gauge_energy,gauge_current(3)
     complex(8),allocatable :: p(:,:),hp(:,:),d(:,:)
     complex(8),allocatable::x(:,:),pk(:,:),density(:,:),act(:,:),projected(:,:,:)
@@ -331,7 +334,8 @@ contains
     do l=1,nk
       do pair=1,size(w,1)
         gauge_index=int(l-1,8)*size(w,1)+pair
-        call peierls_moments(gauge_images,gauge_table,gauge_index,f,df,d2f)
+        call peierls_moments(gauge_images,gauge_table,gauge_index,f,df,d2f,multiplicity)
+        if(multiplicity>1)gauge_max_attenuation=max(gauge_max_attenuation,max(0d0,1d0-abs(f)))
         gauged_reference(pair,l)=reference(pair,l)*f
         coefficient=hsex_w_scale*w(pair,l)
         if(cohsex_enabled)coefficient=hsex_w_scale*w_reference(pair,l)
@@ -403,6 +407,64 @@ contains
     call comm_summation(local,reduced,4,info%icomm_ko)
     current=reduced(1:3);exchange_energy=reduced(4)
   end subroutine
+
+  subroutine hsex_gauge_report(info,label,step)
+    use structures, only: s_parallel_info
+    use communication, only: comm_get_max,comm_summation,comm_is_root
+    use hsex_peierls, only: peierls_moments
+    implicit none
+    type(s_parallel_info),intent(in) :: info
+    character(*),intent(in) :: label
+    integer,optional,intent(in) :: step
+    real(8) :: local_max(4),global_max(4),local(9),total(9),fraction(6)
+    real(8) :: wc,wr,pr,weight,attenuation
+    complex(8) :: f,df(3),d2f(3,3)
+    integer :: p,l,multiplicity,iteration
+    integer(8) :: index
+    if(.not.allocated(w))return
+    local_max=0d0;local_max(4)=gauge_max_attenuation
+    do l=1,nk
+      do p=1,size(w,1)
+        wr=abs(w(p,l))
+        if(cohsex_enabled)wr=abs(w_reference(p,l))
+        local_max(1)=max(local_max(1),abs(w(p,l)))
+        local_max(2)=max(local_max(2),wr)
+        local_max(3)=max(local_max(3),abs(reference(p,l)))
+      enddo
+    enddo
+    call comm_get_max(local_max,global_max,4,info%icomm_ko)
+    ! Normalize before summation to avoid overflow. The scales cancel in each fraction.
+    local=0d0
+    do l=1,nk
+      do p=1,size(w,1)
+        index=int(l-1,8)*size(w,1)+p
+        call peierls_moments(gauge_images,gauge_table,index,f,df,d2f,multiplicity)
+        wc=abs(w(p,l))/max(global_max(1),tiny(1d0))
+        wr=abs(w(p,l))
+        if(cohsex_enabled)wr=abs(w_reference(p,l))
+        wr=wr/max(global_max(2),tiny(1d0))
+        pr=abs(reference(p,l))/max(global_max(3),tiny(1d0));weight=wr*pr**2
+        local(1)=local(1)+1;local(3)=local(3)+wc;local(5)=local(5)+wc**2
+        local(7)=local(7)+weight
+        if(multiplicity>1)then
+          local(2)=local(2)+1;local(4)=local(4)+wc;local(6)=local(6)+wc**2
+          local(8)=local(8)+weight
+          attenuation=max(0d0,1d0-abs(f));local(9)=local(9)+weight*attenuation
+        endif
+      enddo
+    enddo
+    call comm_summation(local,total,9,info%icomm_ko)
+    fraction(1)=total(2)/max(total(1),tiny(1d0))
+    fraction(2)=total(4)/max(total(3),tiny(1d0))
+    fraction(3)=total(6)/max(total(5),tiny(1d0))
+    fraction(4)=total(8)/max(total(7),tiny(1d0))
+    fraction(5)=global_max(4)
+    fraction(6)=total(9)/max(total(7),tiny(1d0))
+    iteration=0
+    if(present(step))iteration=step
+    if(comm_is_root(info%id_ko))write(*,'(a,a,1x,i10,6es24.16)') &
+      'HSEX_GAUGE_BOUNDARY ',trim(label),iteration,fraction
+  end subroutine hsex_gauge_report
 
   subroutine gauge_kernel(axis,moment,kernel,shift)
     use hsex_peierls, only: peierls_prepare,peierls_moments

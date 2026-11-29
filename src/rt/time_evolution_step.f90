@@ -28,7 +28,7 @@ SUBROUTINE time_evolution_step(Mit,itotNtime,itt,lg,mg,system,rt,info,stencil,xc
 #ifdef USE_HSE
   use kli_hsex, only: hsex_stage,hsex_current,hsex_xc_energy,hsex_induced_energy,hsex_add
   use hsex_frozen_adapter, only: frozen_snapshot_probe
-  use kli_hsex, only: hsex_update_frozen,hsex_probe_coherent
+  use kli_hsex, only: hsex_update_frozen,hsex_probe_coherent,hsex_gauge_report
   use kli_scf, only: apply_frozen,kli_diagnostics
   use exx_native, only: exx_taylor_stage,exx_trace_corrected_endpoint,exx_factor_begin,exx_factor_endpoint,exx_ptcn_report_step
 #endif
@@ -410,6 +410,11 @@ SUBROUTINE time_evolution_step(Mit,itotNtime,itt,lg,mg,system,rt,info,stencil,xc
       system%vec_E_ext(1:3)  = rt%E_ext (1:3,itt)
       system%vec_E(1:3)      = rt%E_tot (1:3,itt)
       call timer_end(LOG_CALC_CURRENT)
+#ifdef USE_HSE
+      if(kli_mode=='hsex'.and.hsex_gauge_diagnostic_interval>0)then
+        if(mod(itt,hsex_gauge_diagnostic_interval)==0)call hsex_gauge_report(info,'step',itt)
+      endif
+#endif
     end if
     
     if(yn_md=='y') then

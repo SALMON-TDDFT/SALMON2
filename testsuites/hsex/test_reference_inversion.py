@@ -56,6 +56,18 @@ subprocess.run([original[0], *link, str(work/'driver.o'), '-o', str(work/'test')
                cwd=work, check=True)
 env = dict(os.environ, OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', VECLIB_MAXIMUM_THREADS='1')
 for ranks in args.ranks:
-    subprocess.run(['mpiexec', '-n', str(ranks), str(work/'test')],
-                   cwd=work, env=env, check=True)
+    result = subprocess.run(['mpiexec', '-n', str(ranks), str(work/'test')],
+                            cwd=work, env=env, capture_output=True, text=True)
+    print(result.stdout, end='', flush=True)
+    print(result.stderr, end='', flush=True)
+    result.check_returncode()
+    if not args.geometry:
+        rows = [line.split() for line in result.stdout.splitlines()
+                if line.startswith('HSEX_GAUGE_BOUNDARY initial ')]
+        assert rows, 'missing periodic-boundary weight diagnostic'
+        expected = 1 - (1 - .5/args.boxes)**3
+        # Constant W has identical count, L1 and squared-norm fractions.
+        for value in rows[0][3:6]:
+            assert abs(float(value) - expected) < 1e-11, (value, expected)
+
 shutil.rmtree(work)

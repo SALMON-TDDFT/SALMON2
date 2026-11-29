@@ -193,12 +193,13 @@ contains
     status=0
   end subroutine peierls_prepare
 
-  subroutine peierls_moments(cache,table,index,f,df,d2f)
+  subroutine peierls_moments(cache,table,index,f,df,d2f,multiplicity)
     implicit none
     type(s_peierls_images),intent(in) :: cache
     type(s_peierls_table),intent(in) :: table
     integer(8),intent(in) :: index
     complex(8),intent(out) :: f,df(3),d2f(3,3)
+    integer,optional,intent(out) :: multiplicity
     integer(8) :: j,count
     integer :: k
     f=0d0;df=0d0;d2f=0d0
@@ -208,5 +209,6 @@ contains
       f=f+table%phase(k);df=df+table%gradient(:,k);d2f=d2f+table%hessian(:,:,k)
     enddo
     f=f/count;df=df/count;d2f=d2f/count
+    if(present(multiplicity))multiplicity=int(count)
   end subroutine peierls_moments
 end module hsex_peierls

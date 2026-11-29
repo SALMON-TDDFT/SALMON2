@@ -1538,3 +1538,19 @@ metric image selection in a skew cell, degenerate-image derivatives, NaN/Inf
 rejection, energy/current and Hamiltonian/energy identities, and restart with a
 different initial W reference. These are consistency tests, not convergence of
 an optical spectrum or validation of the many-body approximation.
+### Periodic-boundary weight diagnostics
+
+`hsex_gauge_diagnostic_interval` in `&functional` is a nonnegative integer
+(default 0). HSEX prints initial and final summaries; a positive interval also
+prints every that many RT steps. It changes logging only and adds no MPI
+collectives inside Hamiltonian callbacks. Each `HSEX_GAUGE_BOUNDARY` row contains
+label, step, and six dimensionless values: fraction of entries with multiple
+nearest images, their fraction of `sum(abs(W))`, their fraction of
+`sum(abs(W)**2)`, their fraction of `sum(abs(Wr)*abs(P0)**2)`, the maximum
+`max(0,1-abs(F))` encountered by the stage callback, and the instantaneous
+reference-weighted attenuation divided by the total reference weight. `Wr` is
+active W for induced SEX and initial W0 for Delta COHSEX. The reference weight
+omits the common exchange scale, so it remains defined when that scale is zero.
+These are kernel/reference diagnostics, not fractions of absorbed energy.
+Assess energy convergence with matching pulses, time windows, and dark controls
+at increasing electronic k meshes before interpreting strong-field results.

@@ -159,6 +159,7 @@ module salmon_global
   character(16) :: hsex_sternheimer_kernel='both'
   real(8) :: hsex_coherent_omega=.125d0
   integer :: hsex_coherent_axis=3
+  integer :: hsex_gauge_diagnostic_interval=0
   integer :: hsex_screen_step
   character(256) :: hsex_screening_w='none' ! Independent LDA kernel; TB RT reference remains unchanged
   character(16) :: hsex_w_solver='auto' ! Preserve dense scalar / matrix-free SOC defaults.
