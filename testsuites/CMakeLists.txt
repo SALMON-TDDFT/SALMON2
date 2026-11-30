@@ -395,3 +395,19 @@ if(USE_HSE AND NOT CMAKE_CROSSCOMPILING)
     set_tests_properties(hsex_static_screening PROPERTIES LABELS "xc;hsex;unit" TIMEOUT 60)
   endif()
 endif()
+
+# Exercise the generic nonorthogonal CPU operator independently of HSEX.
+if(NOT CMAKE_CROSSCOMPILING AND NOT USE_OPENACC AND
+   CMAKE_Fortran_COMPILER_ID STREQUAL "GNU" AND CMAKE_GENERATOR STREQUAL "Unix Makefiles")
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME nonorthogonal_stencil
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_nonorthogonal_stencil.py
+        --build ${CMAKE_BINARY_DIR})
+    set_tests_properties(nonorthogonal_stencil PROPERTIES LABELS "stencil;unit" TIMEOUT 180)
+    add_test(NAME nonorthogonal_stencil_omp
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_nonorthogonal_stencil.py
+        --build ${CMAKE_BINARY_DIR} --threads 4)
+    set_tests_properties(nonorthogonal_stencil_omp PROPERTIES LABELS "stencil;unit;openmp" TIMEOUT 180 PROCESSORS 4)
+  endif()
+endif()

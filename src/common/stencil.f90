@@ -130,18 +130,34 @@ subroutine zstencil_nonorthogonal(is_array,ie_array,is,ie,idx,idy,idz &
   !
   integer :: ix,iy,iz
   complex(8) :: w(3),v(3)
+#if defined(_OPENMP) && !defined(USE_OPENACC)
+  ! Gather the periodic x halo once per row, then use contiguous SIMD loads.
+  ! The derivative coefficients and their accumulation order are unchanged.
+  complex(8) :: row(is(1)-4:ie(1)+4)
+#endif
   complex(8) :: wrk(is_array(1):ie_array(1),is_array(2):ie_array(2),is_array(3):ie_array(3),2)
 
+#if defined(USE_OPENACC) || !defined(_OPENMP)
+# define NX(dt) tpsi(DX(dt))
+#else
+# define NX(dt) row(ix+(dt))
+#endif
 !! !$OMP parallel
 !! !$OMP do private(iz,iy,ix,w,v)
   do iz=is(3),ie(3)
   do iy=is(2),ie(2)
+#if defined(_OPENMP) && !defined(USE_OPENACC)
+  do ix=is(1)-4,ie(1)+4
+    row(ix)=tpsi(idx(ix),iy,iz)
+  enddo
+!$omp simd private(w,v)
+#endif
   do ix=is(1),ie(1)
 
-    v(1) =  lapt(1,1)*(tpsi(DX(1)) + tpsi(DX(-1))) &
-         & +lapt(2,1)*(tpsi(DX(2)) + tpsi(DX(-2))) &
-         & +lapt(3,1)*(tpsi(DX(3)) + tpsi(DX(-3))) &
-         & +lapt(4,1)*(tpsi(DX(4)) + tpsi(DX(-4)))
+    v(1) =  lapt(1,1)*(NX(1) + NX(-1)) &
+         & +lapt(2,1)*(NX(2) + NX(-2)) &
+         & +lapt(3,1)*(NX(3) + NX(-3)) &
+         & +lapt(4,1)*(NX(4) + NX(-4))
 
     v(2) =  lapt(1,2)*(tpsi(DY(1)) + tpsi(DY(-1))) &
          & +lapt(2,2)*(tpsi(DY(2)) + tpsi(DY(-2))) &
@@ -153,10 +169,10 @@ subroutine zstencil_nonorthogonal(is_array,ie_array,is,ie,idx,idy,idz &
          & +lapt(3,3)*(tpsi(DZ(3)) + tpsi(DZ(-3))) &
          & +lapt(4,3)*(tpsi(DZ(4)) + tpsi(DZ(-4)))
 
-    w(1) =  nabt(1,1)*(tpsi(DX(1)) - tpsi(DX(-1))) &
-         & +nabt(2,1)*(tpsi(DX(2)) - tpsi(DX(-2))) &
-         & +nabt(3,1)*(tpsi(DX(3)) - tpsi(DX(-3))) &
-         & +nabt(4,1)*(tpsi(DX(4)) - tpsi(DX(-4)))
+    w(1) =  nabt(1,1)*(NX(1) - NX(-1)) &
+         & +nabt(2,1)*(NX(2) - NX(-2)) &
+         & +nabt(3,1)*(NX(3) - NX(-3)) &
+         & +nabt(4,1)*(NX(4) - NX(-4))
 
     w(2) =  nabt(1,2)*(tpsi(DY(1)) - tpsi(DY(-1))) &
          & +nabt(2,2)*(tpsi(DY(2)) - tpsi(DY(-2))) &
@@ -182,6 +198,9 @@ subroutine zstencil_nonorthogonal(is_array,ie_array,is,ie,idx,idy,idz &
 !! !$OMP do private(iz,iy,ix,w)
   do iz=is(3),ie(3)
   do iy=is(2),ie(2)
+#if defined(_OPENMP) && !defined(USE_OPENACC)
+!$omp simd private(w)
+#endif
   do ix=is(1),ie(1)
 
   ! yz: (d/dz) * (df/dy)
@@ -212,6 +231,7 @@ subroutine zstencil_nonorthogonal(is_array,ie_array,is,ie,idx,idy,idz &
 
   return
 end subroutine zstencil_nonorthogonal
+#undef NX
 
 !===================================================================================================================================
 
