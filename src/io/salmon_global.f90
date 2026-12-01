@@ -149,6 +149,7 @@ module salmon_global
   character(1) :: yn_hsex_frozen_reference='n'
   character(1) :: yn_hsex_frozen_optical='n'
   character(16) :: hsex_frozen_trace='fft'
+  character(16) :: hsex_frozen_method='krylov' ! krylov: full H; sternheimer: PHP+QHQ
   integer :: hsex_frozen_trace_mib=0
   character(16) :: hsex_frozen_parallel='legacy',hsex_frozen_precondition='none'
   integer :: hsex_frozen_nproc_q=1

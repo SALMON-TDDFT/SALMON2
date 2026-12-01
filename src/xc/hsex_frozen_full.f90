@@ -73,13 +73,15 @@ contains
   end subroutine
   subroutine frozen_full_w(n,mesh,qmesh,boxes,cutoff,cell,k,states,nv,ks,ke,icomm,rank,np, &
     first,nlocal,capacity,tol,eta,closure_tol,apply,w,status,velocity,density_gamma,gamma_tol,prepare,nproc_q, &
-    precondition,closure,window_kind,window_time,window_cache,initialize_window,eigh_limit,reuse_limit,trace_fft,trace_limit)
+    precondition,closure,window_kind,window_time,window_cache,initialize_window,eigh_limit,reuse_limit,trace_fft,trace_limit, &
+    method)
     use communication, only: comm_bcast,comm_summation,comm_get_max,comm_is_root
     use hsex_screen_math, only: screen_geometry,screen_finite,screen_sites,screen_assemble, &
       screen_transform,screen_channels,screen_plane_wave
     use hsex_frozen_response, only: frozen_sources,frozen_solve,frozen_trace,frozen_traces, &
       s_frozen_solution,s_frozen_stats,frozen_background_rate,s_frozen_right_space,frozen_right_reset,frozen_right_bytes
     use hsex_frozen_trace_fft, only: frozen_traces_fft
+    use hsex_frozen_sternheimer, only: sternheimer_pair,s_sternheimer_pair_stats
     use hsex_frozen_limit, only: frozen_optical_tensor,frozen_eta_limit,frozen_static_part
     use hsex_density_gamma, only: density_gamma_stencil,density_gamma_replace
     use hsex_longwave, only: longwave_cell
@@ -103,6 +105,11 @@ contains
     logical,optional,intent(in) :: trace_fft
     integer(8),optional,intent(in) :: trace_limit
     logical :: use_trace_fft
+    character(*),optional,intent(in) :: method
+    logical :: use_sternheimer
+    type(s_sternheimer_pair_stats) :: st_stats
+    complex(8),allocatable :: st_values(:,:),st_static(:,:)
+    real(8) :: st_gap
     integer(8) :: solver_trace_limit
     integer :: fft_calls,fft_threads,fft_min_tile,fft_max_tile
     real(8) :: fft_mib
@@ -158,6 +165,8 @@ contains
     real(8) :: macro(3,3),background_rate
     complex(8),allocatable :: shifts(:)
     integer(8) :: started,finished,rate
+    use_sternheimer=.false.
+    if(present(method))use_sternheimer=method=='sternheimer'
     use_trace_fft=.true.;solver_trace_limit=0_8
     if(present(trace_fft))use_trace_fft=trace_fft
     if(present(trace_limit))solver_trace_limit=trace_limit
@@ -394,6 +403,30 @@ contains
               status=21;exit qloop
             endif
           enddo
+          if(use_sternheimer)then
+            ! Block-diagonal H~=PHP+QHQ response; same trace layout as frozen_traces.
+            allocate(st_values(neta*mg,mg),st_static(mg,mg))
+            call sternheimer_pair(right_action,left_action,ps,pt,vertices,2d0,shifts,tol,capacity, &
+              st_values,st_static,st_stats,code)
+            if(code/=0)then
+              write(*,'(a,3i8)')'HSEX_FROZEN_STERNHEIMER_REJECT q/k/code ',iq,source,code
+              status=23;exit qloop
+            endif
+            do ig=1,mg
+              do j=1,mg
+                blocks(iq)%chi(ig,j,:)=blocks(iq)%chi(ig,j,:)+st_values(neta*(j-1)+1:neta*j,ig)
+              enddo
+            enddo
+            ! Distance of the smallest-eta value from the exact static z=0 value.
+            st_gap=maxval(abs(st_static-transpose(st_values(neta:neta*mg:neta,:))))/ &
+              max(tiny(1d0),maxval(abs(st_static)))
+            write(*,'(a,2i7,i10,3es14.5)')'HSEX_FROZEN_STERNHEIMER_PAIR q/k/actions/coupling/residual/eta_gap ', &
+              iq,source,int(st_stats%h_actions),st_stats%max_coupling,st_stats%max_residual,st_gap
+            flush(output_unit)
+            total_actions=int(st_stats%h_actions)
+            deallocate(st_values,st_static)
+            cycle
+          endif
           call frozen_sources(ps,pt,2d0*[(1d0,a=1,nv)],2d0*[(1d0,a=1,nv)],vertices,u,v,coeff,code)
           if(code/=0)then
             status=22;exit qloop

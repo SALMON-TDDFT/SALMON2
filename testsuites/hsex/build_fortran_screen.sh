@@ -46,6 +46,7 @@ $fc $flags -c "$root/src/xc/hsex_frozen_q.f90" -o frozen_q.o
 $fc $flags -c "$root/src/xc/hsex_frozen_limit.f90" -o frozen_limit.o
 $fc $flags -c "$root/src/xc/hsex_density_gamma.f90" -o density_gamma.o
 $fc $flags -c "$root/testsuites/hsex/fortran_density_gamma_mpi.f90" -o test_density_gamma.o
+$fc $flags -c "$root/src/xc/hsex_frozen_sternheimer.f90" -o frozen_sternheimer.o
 $fc $flags -c "$root/src/xc/hsex_frozen_full.f90" -o frozen_full.o
 $fc $flags -c "$root/src/xc/hsex_projection.f90" -o projection.o
 $fc $flags -c "$root/src/xc/hsex_pdep.f90" -o pdep.o
@@ -82,6 +83,7 @@ $fc $flags -c "$root/testsuites/hsex/fortran_frozen_time.f90" -o test_frozen_tim
 $fc $flags -c "$root/testsuites/hsex/fortran_frozen_q_mpi.f90" -o test_frozen_q.o
 $fc $flags -c "$root/testsuites/hsex/fortran_density_gamma_full.f90" -o test_density_full.o
 $fc $flags -c "$root/testsuites/hsex/fortran_frozen_full_mpi.f90" -o test_frozen_full.o
+$fc $flags -c "$root/testsuites/hsex/fortran_frozen_sternheimer.f90" -o test_frozen_sternheimer.o
 $fc $flags -c "$root/testsuites/hsex/fortran_frozen_limit.f90" -o test_frozen_limit.o
 $fc $flags -c "$root/testsuites/hsex/fortran_coherent_optical.f90" -o test_coherent_optical.o
 $fc $flags -c "$root/testsuites/hsex/fortran_projected_derivative.f90" -o test_projected_derivative.o
@@ -151,11 +153,12 @@ $fc $flags test_grid_translation.o math.o $blas -o grid_translation
 $fc $flags test_q2_head.o math.o $blas -o q2_head
 $fc $flags test_impulse.o impulse.o math.o comm.o nvtx.o $blas -o impulse_resolvent
 $fc $flags test_equilibrium.o equilibrium.o frozen.o frozen_eigh.o window.o math.o comm.o nvtx.o $blas -o equilibrium_q
-$fc $flags test_frozen_full.o frozen_full.o density_gamma.o frozen_limit.o longwave.o frozen.o frozen_eigh.o window.o math.o comm.o nvtx.o memory.o trace_fft.o blas_threads.o $blas $fftw_libs -o frozen_full
+$fc $flags test_frozen_full.o frozen_full.o frozen_sternheimer.o density_gamma.o frozen_limit.o longwave.o frozen.o frozen_eigh.o window.o math.o comm.o nvtx.o memory.o trace_fft.o blas_threads.o $blas $fftw_libs -o frozen_full
+$fc $flags test_frozen_sternheimer.o frozen_sternheimer.o math.o $blas -o frozen_sternheimer
 
 $fc $flags test_density_gamma.o density_gamma.o math.o comm.o nvtx.o $blas -o density_gamma
 
-$fc $flags test_density_full.o frozen_full.o density_gamma.o frozen_limit.o longwave.o frozen.o frozen_eigh.o window.o math.o comm.o nvtx.o memory.o trace_fft.o blas_threads.o $blas $fftw_libs -o density_full
+$fc $flags test_density_full.o frozen_full.o frozen_sternheimer.o density_gamma.o frozen_limit.o longwave.o frozen.o frozen_eigh.o window.o math.o comm.o nvtx.o memory.o trace_fft.o blas_threads.o $blas $fftw_libs -o density_full
 
 python3 - <<'HASH_CHECK'
 from pathlib import Path

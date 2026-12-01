@@ -27,6 +27,7 @@ with tempfile.TemporaryDirectory(prefix='salmon-fortran-screen-') as temporary:
     subprocess.run([str(build/'frozen_eigh')], check=True)
     subprocess.run([str(build/'frozen_window')], check=True)
     subprocess.run([str(build/'frozen_response')], check=True)
+    subprocess.run([str(build/'frozen_sternheimer')], check=True)
     subprocess.run([str(build/'frozen_time')], check=True)
     subprocess.run([str(build/'frozen_limit')], check=True)
     subprocess.run([str(build/'coherent_optical')], check=True)

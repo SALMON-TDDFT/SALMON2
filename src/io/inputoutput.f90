@@ -291,7 +291,7 @@ contains
       & hsex_screen_step,hsex_screen_interval,hsex_screen_energy,hsex_gauge_diagnostic_interval,hsex_probe_w, &
       & yn_hsex_update_w,yn_hsex_prepare_w,yn_hsex_cohsex,hsex_sex_mode, &
       & hsex_frozen_rank,hsex_frozen_qpoint,hsex_frozen_tol,yn_hsex_frozen_reference,yn_hsex_frozen_optical,hsex_frozen_gamma, &
-      & hsex_frozen_trace,hsex_frozen_trace_mib,hsex_frozen_parallel,hsex_frozen_precondition, &
+      & hsex_frozen_trace,hsex_frozen_trace_mib,hsex_frozen_parallel,hsex_frozen_precondition,hsex_frozen_method, &
       & hsex_frozen_nproc_q,hsex_frozen_closure, &
       & hsex_frozen_eigh_mib,hsex_frozen_reuse_mib, &
       & hsex_frozen_window,hsex_frozen_window_time, &
@@ -801,6 +801,7 @@ contains
     hsex_frozen_rank=0;hsex_frozen_qpoint=[1,0,0];hsex_frozen_tol=1d-5;yn_hsex_frozen_reference='n'
     yn_hsex_frozen_optical='n'
     hsex_frozen_trace='fft';hsex_frozen_trace_mib=0
+    hsex_frozen_method='krylov'
     hsex_frozen_parallel='legacy'
     hsex_frozen_precondition='none'
     hsex_frozen_eigh_mib=0;hsex_frozen_reuse_mib=0
@@ -1483,6 +1484,8 @@ contains
     call comm_bcast(yn_hsex_frozen_optical,nproc_group_global)
     call comm_bcast(hsex_frozen_trace,nproc_group_global)
     call string_lowercase(hsex_frozen_trace)
+    call comm_bcast(hsex_frozen_method,nproc_group_global)
+    call string_lowercase(hsex_frozen_method)
     call comm_bcast(hsex_frozen_trace_mib,nproc_group_global)
     call comm_bcast(hsex_frozen_parallel,nproc_group_global)
     call string_lowercase(hsex_frozen_parallel)
@@ -2694,6 +2697,7 @@ contains
       write(fh_variables_log, *) "# yn_hsex_frozen_reference=",yn_hsex_frozen_reference
       write(fh_variables_log, *) "# yn_hsex_frozen_optical=",yn_hsex_frozen_optical
       write(fh_variables_log, *) "# hsex_frozen_trace=",hsex_frozen_trace
+      write(fh_variables_log, *) "# hsex_frozen_method=",trim(hsex_frozen_method)
       write(fh_variables_log, *) "# hsex_frozen_trace_mib=",hsex_frozen_trace_mib
       write(fh_variables_log, *) "# hsex_frozen_parallel=",hsex_frozen_parallel
       write(fh_variables_log, *) "# hsex_frozen_reuse_mib=",hsex_frozen_reuse_mib
@@ -3691,6 +3695,11 @@ contains
     select case(hsex_w_solver)
     case('frozen')
       if(hsex_frozen_rank<1)error stop 'frozen W requires a positive response rank'
+      if(hsex_frozen_method/='krylov'.and.hsex_frozen_method/='sternheimer') &
+        error stop 'hsex_frozen_method must be krylov or sternheimer'
+      if(hsex_frozen_method=='sternheimer'.and.(hsex_frozen_parallel/='legacy'.or.yn_hsex_frozen_optical=='y'.or. &
+          hsex_frozen_window/='none'.or.hsex_frozen_gamma=='q2')) &
+        error stop 'sternheimer frozen W supports legacy parallel, no window, optical or q2 head'
     case('auto')
     case('dense')
       if(spinor_gs_screen)error stop 'dense screening is not supported for SOC GS'

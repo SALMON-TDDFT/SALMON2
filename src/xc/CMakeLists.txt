@@ -60,6 +60,7 @@ if(USE_HSE)
     hsex_frozen_limit.f90
     hsex_frozen_q.f90
     hsex_density_gamma.f90
+    hsex_frozen_sternheimer.f90
     hsex_frozen_full.f90
     hsex_frozen_kinetic.f90
     hsex_frozen_adapter.f90
