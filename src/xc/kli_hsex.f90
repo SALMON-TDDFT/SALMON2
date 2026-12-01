@@ -9,6 +9,7 @@ module kli_hsex
   public :: hsex_init,hsex_stage,hsex_add,hsex_current,hsex_xc_energy,hsex_induced_energy
   public :: hsex_snapshot,hsex_replace_w,hsex_current_decomposed,hsex_update_internal,hsex_checkpoint,hsex_restore
   public :: hsex_gauge_report
+  public :: hsex_add_propagation
   public :: hsex_update_frozen
   public :: hsex_probe_coherent
   ! Deliberately shared Hamiltonian framework state for the active SALMON system.
@@ -29,6 +30,13 @@ module kli_hsex
   real(8) :: xc0,exchange_energy=0d0,projector_ac(3),endpoint_ac(3)
   real(8) :: gauge_max_attenuation=0d0
   logical :: have_projector=.false.,have_endpoint=.false.
+  ! ACE screened exchange used only by the Taylor propagation path. Full -W*gamma
+  ! (negative semidefinite) and reference (positive semidefinite) parts have
+  ! separate Cholesky factors; the exact box operator remains for all other uses.
+  logical :: ace_enabled=.false.,ace_ready=.false.,have_incoming_orbitals=.false.
+  integer :: ace_fallbacks=0
+  real(8) :: ace_hvol=0d0
+  complex(8),allocatable :: ace_full(:,:,:),ace_ref(:,:,:),incoming_orbitals(:,:,:)
   interface
     subroutine zgemm(transa,transb,m,n,k,alpha,a,lda,b,ldb,beta,c,ldc)
       implicit none
@@ -116,7 +124,7 @@ contains
     use hsex_peierls, only: peierls_build,peierls_prepare
     use hsex_frozen_full, only: frozen_window_reset
     use kli_scf, only: kli_check_reference
-    use salmon_global, only: num_kgrid,cval,hsex_w_scale,hsex_screening_w,yn_hsex_cohsex
+    use salmon_global, only: num_kgrid,cval,hsex_w_scale,hsex_screening_w,yn_hsex_cohsex,hsex_sex_mode
     use communication, only: comm_is_root
     use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     implicit none
@@ -230,6 +238,15 @@ contains
              sigma(na,na,info%ik_s:info%ik_e),projector(ng,info%ik_s:info%ik_e),current(3))
     vec_k=k
     reference=0;gauge_max_attenuation=0d0
+    ace_enabled=hsex_sex_mode=='ace';ace_ready=.false.;have_incoming_orbitals=.false.;ace_fallbacks=0
+    ace_hvol=sys%hvol
+    if(ace_enabled)then
+      allocate(ace_full(ng,sys%no,info%ik_s:info%ik_e),ace_ref(ng,sys%no,info%ik_s:info%ik_e), &
+        incoming_orbitals(ng,sys%no,info%ik_s:info%ik_e),stat=i)
+      if(i/=0)call buffer_failure('HSEX ACE factor allocation failed')
+      ace_full=0d0;ace_ref=0d0;incoming_orbitals=0d0
+      if(comm_is_root(info%id_ko))write(*,'(a)')'HSEX_SEX_MODE ace: Taylor action -XX^H+YY^H; exact box elsewhere'
+    endif
     call hsex_stage(sys,mg,info,orb,[0d0,0d0,0d0],3)
     call hsex_gauge_report(info,'initial')
   end subroutine
@@ -270,6 +287,8 @@ contains
     real(8) :: coefficient,gauge_energy,gauge_current(3)
     complex(8),allocatable :: p(:,:),hp(:,:),d(:,:)
     complex(8),allocatable::x(:,:),pk(:,:),density(:,:),act(:,:),projected(:,:,:)
+    complex(8),allocatable :: act_full(:,:),sigma_full(:,:),ace_p(:,:)
+    integer :: ace_status
     real(8)::kac(3),vol,reduced(4),local(4),sex_energy
     logical::update_phase
     if(stage==0.and.have_endpoint)then
@@ -308,6 +327,7 @@ contains
       x=reshape(orb%zwf(mg%is(1):mg%ie(1),mg%is(2):mg%ie(2),mg%is(3):mg%ie(3),1,:,ik,1),[ng,sys%no])
       call project_grid(x,projector(:,ik),p)
       projected(:,:,ik)=p
+      if(ace_enabled.and.stage/=1)incoming_orbitals(:,:,ik)=x
       call zgemm('N','C',na,na,sys%no,(1d0,0d0),p,na,p,na,(0d0,0d0),d,na)
       pk(:,ik)=reshape(d,[na*na])
     enddo
@@ -321,6 +341,7 @@ contains
     if(alloc_error/=0)call buffer_failure('HSEX worker buffer allocation failed')
     projector_ac=ac
     have_projector=.true.
+    if(ace_enabled.and.stage/=1)have_incoming_orbitals=.true.
     allocate(density(size(w,1),nk),gauged_reference(size(w,1),nk),act(na*na,first:last))
     call hsex_forward(pk,offset,info%icomm_ko,density)
     if(stage==3)reference=density
@@ -359,6 +380,7 @@ contains
       d=reshape(act(:,ik),[na,na])
       sigma(:,:,ik)=.5d0*(d+conjg(transpose(d)))
     enddo
+    if(ace_enabled)call build_ace()
     if(stage/=2)return
     vol=ng*sys%hvol
     local=0d0
@@ -406,6 +428,48 @@ contains
     if(alloc_error/=0)call buffer_failure('HSEX worker buffer allocation failed')
     call comm_summation(local,reduced,4,info%icomm_ko)
     current=reduced(1:3);exchange_energy=reduced(4)
+  contains
+    subroutine build_ace()
+      use hsex_ace, only: ace_factor
+      use communication, only: comm_get_max,comm_is_root
+      implicit none
+      integer :: failure,status_full,status_ref
+      ! Split the total kernel: full -s W*gamma(t) and the reference remainder.
+      failure=0
+      allocate(act_full(na*na,first:last),sigma_full(na,na),ace_p(na,sys%no),stat=alloc_error)
+      if(alloc_error/=0)call buffer_failure('HSEX ACE workspace allocation failed')
+      exchange_kernel=-hsex_w_scale*w*(density+gauged_reference)
+      call hsex_backward(exchange_kernel,offset,info%icomm_ko,act_full)
+      if(stage==1.and..not.have_incoming_orbitals)failure=1
+      do ik=first,last
+        if(failure/=0)exit
+        d=reshape(act_full(:,ik),[na,na])
+        sigma_full=.5d0*(d+conjg(transpose(d)))
+        ! The corrector restarts from the incoming orbitals; span them at every stage.
+        if(stage==1)then
+          call project_grid(incoming_orbitals(:,:,ik),projector(:,ik),ace_p)
+        else
+          ace_p=projected(:,:,ik)
+        endif
+        call ace_factor(sigma_full,ace_p,projector(:,ik),box,ace_hvol,-1,ace_full(:,:,ik),status_full)
+        d=sigma(:,:,ik)-sigma_full
+        call ace_factor(d,ace_p,projector(:,ik),box,ace_hvol,1,ace_ref(:,:,ik),status_ref)
+        failure=max(failure,status_full,status_ref)
+      enddo
+      call comm_get_max(failure,info%icomm_ko)
+      ace_ready=failure==0
+      if(.not.ace_ready)then
+        ace_fallbacks=ace_fallbacks+1
+        if(comm_is_root(info%id_ko))write(*,'(a,2i6)')'HSEX_ACE_FALLBACK box stage/status ',stage,failure
+      endif
+      ! Restore the total kernel; the endpoint energy and current use it below.
+      if(cohsex_enabled)then
+        call cohsex_kernel(w,w_reference,density,gauged_reference,hsex_w_scale,exchange_kernel,sex_energy)
+      else
+        exchange_kernel=-hsex_w_scale*w*density
+      endif
+      deallocate(act_full,sigma_full,ace_p)
+    end subroutine build_ace
   end subroutine
 
   subroutine hsex_gauge_report(info,label,step)
@@ -557,6 +621,44 @@ contains
     call exx_blas_thread_control(0,blas_parent)
     if(alloc_error/=0)call buffer_failure('HSEX worker buffer allocation failed')
   end subroutine
+
+  ! Taylor propagation action. ACE is exact on the span of the incoming orbitals
+  ! and approximates the box operator on the other Taylor vectors.
+  subroutine hsex_add_propagation(sys,mg,info,orb,hpsi)
+    use structures, only: s_dft_system,s_rgrid,s_parallel_info,s_orbital
+    use hsex_ace, only: ace_apply
+    implicit none
+    type(s_dft_system),intent(in)::sys
+    type(s_rgrid),intent(in)::mg
+    type(s_parallel_info),intent(in)::info
+    type(s_orbital),intent(in)::orb
+    type(s_orbital),intent(inout)::hpsi
+    complex(8),allocatable :: x(:,:),y(:,:)
+    integer :: ik,ib,n(3),alloc_error
+    if(.not.ace_enabled.or..not.ace_ready)then
+      call hsex_add(sys,mg,info,orb,hpsi)
+      return
+    endif
+    n=mg%ie-mg%is+1
+    allocate(x(ng,sys%no),y(ng,sys%no),stat=alloc_error)
+    if(alloc_error/=0)call buffer_failure('HSEX ACE action allocation failed')
+    do ik=info%ik_s,info%ik_e
+      x=reshape(orb%zwf(mg%is(1):mg%ie(1),mg%is(2):mg%ie(2),mg%is(3):mg%ie(3),1,:,ik,1),[ng,sys%no])
+      y=0d0
+      call ace_apply(ace_full(:,:,ik),x,ace_hvol,-1,y)
+      call ace_apply(ace_ref(:,:,ik),x,ace_hvol,1,y)
+      if(cohsex_enabled)then
+        do ib=1,sys%no
+          y(:,ib)=y(:,ib)+coh_potential*x(:,ib)
+        enddo
+      endif
+      do ib=1,sys%no
+        associate(h=>hpsi%zwf(mg%is(1):mg%ie(1),mg%is(2):mg%ie(2),mg%is(3):mg%ie(3),1,ib,ik,1))
+          h=h+reshape(y(:,ib),n)
+        end associate
+      enddo
+    enddo
+  end subroutine hsex_add_propagation
 
   subroutine hsex_snapshot(step,sys,mg,info,states,x,hx,eigen,weighted_occ,vl,stencil,srg,ppg)
     use structures, only: s_dft_system,s_rgrid,s_parallel_info,s_orbital,s_scalar,s_stencil,s_pp_grid
@@ -753,7 +855,7 @@ contains
       empty,empty,pair_start,next_w)
     call move_alloc(next_w,w)
     if(cohsex_enabled)call refresh_coh(info)
-    have_endpoint=.false.
+    have_endpoint=.false.;ace_ready=.false.
     call system_clock(finished)
     if(comm_is_root(info%id_ko))write(*,'(a,i10,2es20.10)') &
       'HSEX_FROZEN_W_UPDATE_PASS step/relative_change/seconds ',step, &
@@ -871,7 +973,7 @@ contains
       eigen,pop,pair_start,next_w)
     call move_alloc(next_w,w)
     if(cohsex_enabled)call refresh_coh(info)
-    have_endpoint=.false.
+    have_endpoint=.false.;ace_ready=.false.
     call system_clock(clock_done)
     times=dble([clock_prepared-clock_start,clock_computed-clock_prepared,clock_done-clock_computed, &
       clock_done-clock_start])/clock_rate
@@ -935,7 +1037,7 @@ contains
     enddo
     close(u)
     if(cohsex_enabled)call refresh_coh(info)
-    have_endpoint=.false.
+    have_endpoint=.false.;ace_ready=.false.
   end subroutine
 
   subroutine hsex_checkpoint(dir,step,sys,info)
@@ -1058,7 +1160,7 @@ contains
     if(comm_is_root(info%id_ko))close(u)
     call move_alloc(new_w,w);call move_alloc(new_ref,reference);xc0=saved_xc
     if(cohsex_enabled)call refresh_coh(info)
-    have_endpoint=.false.
+    have_endpoint=.false.;ace_ready=.false.
     call hsex_stage(sys,mg,info,orb,sys%vec_Ac,2)
     if(comm_is_root(info%id_ko))write(*,*)'HSEX_ACTIVE_W_RESTORED step=',step
   end subroutine hsex_restore

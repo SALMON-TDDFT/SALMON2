@@ -67,6 +67,7 @@ if(USE_HSE)
     hsex_screen_driver.f90
     hsex_internal.f90
     hsex_cohsex.f90
+    hsex_ace.f90
     kli_hsex.f90
     exx_blas_threads.f90
     exx_sparse_orbitals.f90

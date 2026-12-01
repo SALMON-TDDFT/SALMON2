@@ -329,6 +329,18 @@ if(USE_HSE AND NOT CMAKE_CROSSCOMPILING)
           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_reference_inversion.py
             --build ${CMAKE_BINARY_DIR} --boxes 2)
         set_tests_properties(hsex_reference_inversion_coarse PROPERTIES LABELS "xc;hsex;integration" TIMEOUT 120 PROCESSORS 4)
+        add_test(NAME hsex_ace_action
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_ace_action.py
+            --build ${CMAKE_BINARY_DIR})
+        set_tests_properties(hsex_ace_action PROPERTIES LABELS "xc;hsex;integration" TIMEOUT 120 PROCESSORS 2)
+        add_test(NAME hsex_ace_action_coarse
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_ace_action.py
+            --build ${CMAKE_BINARY_DIR} --boxes 2)
+        set_tests_properties(hsex_ace_action_coarse PROPERTIES LABELS "xc;hsex;integration" TIMEOUT 120 PROCESSORS 2)
+        add_test(NAME hsex_ace_action_cohsex
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_ace_action.py
+            --build ${CMAKE_BINARY_DIR} --cohsex)
+        set_tests_properties(hsex_ace_action_cohsex PROPERTIES LABELS "xc;hsex;integration" TIMEOUT 120 PROCESSORS 2)
         add_test(NAME hsex_exchange_energy_current
           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_exchange_energy_current.py
             --build ${CMAKE_BINARY_DIR})

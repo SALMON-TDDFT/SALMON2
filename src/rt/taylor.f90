@@ -22,7 +22,7 @@ contains
 subroutine taylor(mg,system,info,stencil,srg,tspsi_in,tspsi_out,sshtpsi,   &
                   ppg,V_local,rt)
 #ifdef USE_HSE
-  use kli_hsex, only: hsex_add
+  use kli_hsex, only: hsex_add_propagation
   use salmon_global, only: kli_mode
 #endif
   use inputoutput, only: n_hamil
@@ -52,7 +52,7 @@ subroutine taylor(mg,system,info,stencil,srg,tspsi_in,tspsi_out,sshtpsi,   &
     if(mod(nn,2)==1)then
       call hpsi(tspsi_in,sshtpsi,info,mg,V_local,system,stencil,srg,ppg)
 #ifdef USE_HSE
-      if(kli_mode=='hsex')call hsex_add(system,mg,info,tspsi_in,sshtpsi)
+      if(kli_mode=='hsex')call hsex_add_propagation(system,mg,info,tspsi_in,sshtpsi)
 #endif
       if (nn==1) then
 #ifdef USE_OPENACC
@@ -105,7 +105,7 @@ subroutine taylor(mg,system,info,stencil,srg,tspsi_in,tspsi_out,sshtpsi,   &
     else
       call hpsi(sshtpsi,tspsi_in,info,mg,V_local,system,stencil,srg,ppg)
 #ifdef USE_HSE
-      if(kli_mode=='hsex')call hsex_add(system,mg,info,sshtpsi,tspsi_in)
+      if(kli_mode=='hsex')call hsex_add_propagation(system,mg,info,sshtpsi,tspsi_in)
 #endif
 #ifdef USE_OPENACC
 !$acc parallel loop collapse(6) private(ik,io,is,iz,iy,ix)
