@@ -370,9 +370,10 @@ contains
     real(8) :: residual,roundoff,gamma,source_bound
     integer :: nl,nr,cl,cr,done_l,done_r,a,b,s,code,old_l,old_r,cases,case_index,index
     ! The projected eigensystems and the residual bound cost O(Ngrid*n^2) per check.
-    ! Check when a basis has grown by check_growth since the previous check, or when
+    ! Check when a basis has doubled since the previous check (expected total check cost
+    ! ~3 final checks for growth 1.5-2), or when
     ! it stops growing; H actions and basis expansion still proceed every iteration.
-    real(8),parameter :: check_growth=1.25d0
+    real(8),parameter :: check_growth=2d0
     integer :: checked_l,checked_r
     logical :: check_now,stalled
     logical :: accepted,bounded,once
