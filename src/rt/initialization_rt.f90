@@ -68,6 +68,7 @@ subroutine initialization_rt( Mit, system, energy, ewald, rt, md, &
   use filesystem, only: open_filehandle
   use lcfo, only: init_conventional_from_dcdft
   use exx_functional, only: is_global_hybrid,is_hybrid
+  use hsex_update_schedule, only: screen_schedule_init
   implicit none
   integer :: hsex_restart_step
   integer,parameter :: Nd = 4
@@ -400,6 +401,7 @@ subroutine initialization_rt( Mit, system, energy, ewald, rt, md, &
   end select
   energy%E_tot0 = energy%E_tot
   call rt_energy_reference_initialize(energy%E_tot0)
+  call screen_schedule_init(hsex_screen_step,hsex_screen_interval,hsex_screen_energy)
   
   call timer_begin(LOG_INIT_RT)
   

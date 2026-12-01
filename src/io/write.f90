@@ -2140,7 +2140,7 @@ contains
     use salmon_global, only: hsex_projection_max_states,hsex_projection_capture_tol,nstate
     use kli_hsex, only: hsex_add,hsex_snapshot,hsex_replace_w,hsex_update_internal,hsex_stage,hsex_induced_energy
     use salmon_global, only: kli_mode,hsex_screen_step,hsex_screen_interval,hsex_probe_w,yn_hsex_update_w
-    use hsex_update_schedule, only: screen_update_due
+    use hsex_update_schedule, only: screen_now,screen_schedule_mark
 #endif
     use salmon_global, only: projection_option,ncg,nelec,yn_spinorbit,nscf,yn_out_intraband_current,threshold_projection
     use inputoutput, only: t_unit_time
@@ -2178,7 +2178,7 @@ contains
 
     screen_projection=.false.
 #ifdef USE_HSE
-    screen_projection=screen_update_due(itt,hsex_screen_step,hsex_screen_interval)
+    screen_projection=screen_now(itt)
     if(screen_projection)then
       call system_clock(screen_started,screen_rate)
       if(comm_is_root(nproc_id_global))write(*,'(a,i10,es22.12,i10)') &
@@ -2327,6 +2327,7 @@ contains
     if(screen_projection.and.(yn_hsex_update_w=='y'.or.hsex_probe_w/='none'))then
       call hsex_stage(system,mg,info,psi_t,system%vec_Ac,2)
       energy%E_xc=energy%E_xc-old_hsex_energy+hsex_induced_energy()
+      call screen_schedule_mark(itt)
     endif
     if(screen_projection)then
       call system_clock(refresh_finished)

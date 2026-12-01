@@ -329,6 +329,10 @@ if(USE_HSE AND NOT CMAKE_CROSSCOMPILING)
           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_reference_inversion.py
             --build ${CMAKE_BINARY_DIR} --boxes 2)
         set_tests_properties(hsex_reference_inversion_coarse PROPERTIES LABELS "xc;hsex;integration" TIMEOUT 120 PROCESSORS 4)
+        add_test(NAME hsex_update_schedule
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_update_schedule.py
+            --fc ${CMAKE_Fortran_COMPILER})
+        set_tests_properties(hsex_update_schedule PROPERTIES LABELS "xc;hsex;unit" TIMEOUT 60)
         add_test(NAME hsex_ace_action
           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_ace_action.py
             --build ${CMAKE_BINARY_DIR})

@@ -288,7 +288,7 @@ contains
       & eta_mask
 
     namelist/functional/ &
-      & hsex_screen_step,hsex_screen_interval,hsex_gauge_diagnostic_interval,hsex_probe_w, &
+      & hsex_screen_step,hsex_screen_interval,hsex_screen_energy,hsex_gauge_diagnostic_interval,hsex_probe_w, &
       & yn_hsex_update_w,yn_hsex_prepare_w,yn_hsex_cohsex,hsex_sex_mode, &
       & hsex_frozen_rank,hsex_frozen_qpoint,hsex_frozen_tol,yn_hsex_frozen_reference,yn_hsex_frozen_optical,hsex_frozen_gamma, &
       & hsex_frozen_trace,hsex_frozen_trace_mib,hsex_frozen_parallel,hsex_frozen_precondition, &
@@ -797,6 +797,7 @@ contains
     hsex_projection_capture_tol=1d-8
     hsex_w_scale=1d0
     hsex_screen_step=0;hsex_screen_interval=0;hsex_gauge_diagnostic_interval=0
+    hsex_screen_energy=0d0
     hsex_frozen_rank=0;hsex_frozen_qpoint=[1,0,0];hsex_frozen_tol=1d-5;yn_hsex_frozen_reference='n'
     yn_hsex_frozen_optical='n'
     hsex_frozen_trace='fft';hsex_frozen_trace_mib=0
@@ -1472,6 +1473,8 @@ contains
     hsex_w_cutoff=hsex_w_cutoff*uenergy_to_au
     hsex_w_eta=hsex_w_eta*uenergy_to_au
     call comm_bcast(hsex_screen_interval,nproc_group_global)
+    call comm_bcast(hsex_screen_energy,nproc_group_global)
+    hsex_screen_energy=hsex_screen_energy*uenergy_to_au
     call comm_bcast(hsex_gauge_diagnostic_interval,nproc_group_global)
     call comm_bcast(hsex_frozen_rank,nproc_group_global)
     call comm_bcast(hsex_frozen_qpoint,nproc_group_global)
@@ -2683,6 +2686,7 @@ contains
       write(fh_variables_log, *) "# hsex_projection_max_states=",hsex_projection_max_states
       write(fh_variables_log, *) "# hsex_projection_capture_tol=",hsex_projection_capture_tol
       write(fh_variables_log, *) "# hsex_screen_interval=",hsex_screen_interval
+      write(fh_variables_log, *) "# hsex_screen_energy=",hsex_screen_energy
       write(fh_variables_log, *) "# hsex_gauge_diagnostic_interval=",hsex_gauge_diagnostic_interval
       write(fh_variables_log, *) "# hsex_frozen_rank=",hsex_frozen_rank
       write(fh_variables_log, *) "# hsex_frozen_qpoint=",hsex_frozen_qpoint
@@ -3668,6 +3672,12 @@ contains
         error stop 'gauge diagnostic interval requires HSEX real-time propagation'
     endif
     if(hsex_screen_interval<0)error stop 'negative screening update interval'
+    if(.not.ieee_is_finite(hsex_screen_energy).or.hsex_screen_energy<0d0) &
+      error stop 'hsex_screen_energy must be finite and non-negative'
+    if(hsex_screen_energy>0d0)then
+      if(yn_hsex_update_w/='y'.or.hsex_screen_step<1.or.hsex_probe_w/='none'.or.yn_restart=='y'.or.yn_periodic/='y') &
+        error stop 'energy-scheduled screening requires periodic internal W update, a first step and no restart'
+    endif
     if(hsex_screen_interval>0)then
       if(yn_hsex_update_w/='y'.or.hsex_screen_step<1.or.hsex_probe_w/='none') &
         error stop 'periodic screening requires internal W update and a positive first step'

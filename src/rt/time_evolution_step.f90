@@ -37,7 +37,8 @@ SUBROUTINE time_evolution_step(Mit,itotNtime,itt,lg,mg,system,rt,info,stencil,xc
   use writefield
   use timer
   use salmon_global
-  use hsex_update_schedule, only: screen_update_due
+  use hsex_update_schedule, only: screen_schedule_decide,screen_now,screen_schedule_mark,screen_schedule_add_work, &
+    screen_schedule_work
   use taylor_sub
   use const, only: umass
   use sendrecv_grid, only: s_sendrecv_grid
@@ -99,6 +100,7 @@ SUBROUTINE time_evolution_step(Mit,itotNtime,itt,lg,mg,system,rt,info,stencil,xc
 #ifdef USE_HSE
   call exx_factor_begin(itt,system,mg,info,spsi_in)
 #endif
+  call screen_schedule_decide(itt)
 
   spsi_out%update_zwf_overlap = .false. 
   nspin = system%nspin
@@ -342,12 +344,12 @@ SUBROUTINE time_evolution_step(Mit,itotNtime,itt,lg,mg,system,rt,info,stencil,xc
 
   call timer_begin(LOG_CALC_PROJECTION)
 #ifdef USE_HSE
-  if(hsex_w_solver=='frozen'.and.yn_hsex_update_w=='y'.and. &
-      screen_update_due(itt,hsex_screen_step,hsex_screen_interval))then
+  if(hsex_w_solver=='frozen'.and.yn_hsex_update_w=='y'.and.screen_now(itt))then
     frozen_energy_before=hsex_induced_energy()
     call hsex_update_frozen(itt,system,mg,info,spsi_out,V_local,stencil,srg,ppg)
     call hsex_stage(system,mg,info,spsi_out,system%vec_Ac,2)
     energy%E_xc=energy%E_xc-frozen_energy_before+hsex_induced_energy()
+    call screen_schedule_mark(itt)
   else if(hsex_frozen_rank>0.and.hsex_w_solver=='auto'.and.itt==hsex_screen_step)then
     if(yn_hsex_coherent_optical=='y')then
       call hsex_probe_coherent(system,mg,info,spsi_out,V_local,stencil,srg,ppg)
@@ -357,7 +359,7 @@ SUBROUTINE time_evolution_step(Mit,itotNtime,itt,lg,mg,system,rt,info,stencil,xc
   endif
 #endif
   if(projection_option/='no'.and.(itt==1.or.itt==itotNtime.or. &
-      screen_update_due(itt,hsex_screen_step,hsex_screen_interval).or.mod(itt,out_projection_step)==0))then
+      screen_now(itt).or.mod(itt,out_projection_step)==0))then
     call projection(itt,ofl,dt,mg,system,info,stencil,V_local,ppg,spsi_out,energy,rt)
   end if
   call timer_end(LOG_CALC_PROJECTION)
@@ -479,6 +481,13 @@ SUBROUTINE time_evolution_step(Mit,itotNtime,itt,lg,mg,system,rt,info,stencil,xc
      call write_rt_energy_data(itt,ofl,dt,energy,md)
 
   endif
+
+  ! Field work per cell, Omega*J.dA (trapezoidal J). Defined without an energy
+  ! functional; it equals E_tot-E_tot0 for functionals that have one.
+  if(iperiodic==3)call screen_schedule_add_work(system%det_a*dot_product( &
+    .5d0*(rt%curr(1:3,itt)+rt%curr(1:3,itt-1)),rt%Ac_tot(1:3,itt)-rt%Ac_tot(1:3,itt-1)))
+  if((screen_now(itt).or.(itt==itotNtime.and.index(kli_mode,'hsex')==1)).and.comm_is_root(info%id_rko)) &
+    write(*,'(a,i10,es22.12)')'HSEX_SCREEN_WORK step/field_work_per_cell ',itt,screen_schedule_work()
 
   if(yn_out_dns_rt=='y')then
     if(mod(itt,out_dns_rt_step)==0)then
