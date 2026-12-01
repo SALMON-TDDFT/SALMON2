@@ -298,7 +298,7 @@ contains
         enddo
         ! Columns are independent; each thread owns its form-factor workspace.
         !$omp parallel do collapse(2) schedule(static) default(shared) &
-        !$omp& private(azimuth,rad,phi,direction,denom,weight,radius,coords,forms,vector,scale,i)
+        !$omp& private(azimuth,rad,phi,direction,denom,weight,radius,coords,vector,scale)
         do azimuth=1,2*order
           do rad=1,nrad
             phi=pi*(azimuth-.5d0)/order
@@ -310,15 +310,7 @@ contains
             ! The finite-G body uses its q=0 limit. Box form factors retain
             ! their phases, so the integrable wing contribution is included.
             coords(:,1)=radius*matmul(rec_inverse,direction)
-            do i=1,nb
-              coords(:,i+1)=g(:,i)+coords(:,1)
-            enddo
-            call screen_forms(n,boxes,coords,forms)
-            do i=1,nb
-              forms(:,i+1)=forms(:,i+1)*bare(i)
-            enddo
-            vector=sqrt(4d0*pi)/radius*conjg(forms(:,1))
-            if(nb>0)vector=vector-matmul(matmul(conjg(forms(:,2:)),screened),direction)
+            call quadrature_vector(coords(:,1),direction,radius,vector)
             scale=weight*3d0*radial(rad)**2*radial_weight(rad)
             columns(:,(azimuth-1)*nrad+rad)=sqrt(max(scale,0d0))*vector
           enddo
@@ -347,6 +339,50 @@ contains
     if(.not.screen_finite(average).or..not.screen_finite(regular))return
     point=regular
     status=0
+  contains
+    ! vector = sqrt(4 pi)/|q| conj(F_0) - sum_G conj(F_G) bare_G (screened_G . d), with the
+    ! separable box form factors F_G(a)=prod_axis f(b_axis)/m of screen_forms contracted
+    ! axis by axis (no na x (nb+1) form matrix per node).
+    subroutine quadrature_vector(q,d,radius,v)
+      implicit none
+      real(8),intent(in) :: q(3),d(3),radius
+      complex(8),intent(out) :: v(:)
+      complex(8) :: f(0:boxes-1,3),plane(0:boxes-1,0:boxes-1),c
+      real(8) :: angle,coord(3)
+      integer :: ig,a,b,jj,m,i1,i2,i3,idx
+      v=0d0
+      do ig=0,nb
+        if(ig==0)then
+          coord=q;c=sqrt(4d0*pi)/radius
+        else
+          coord=g(:,ig)+q;c=-bare(ig)*sum(screened(ig,:)*d)
+        endif
+        do a=1,3
+          m=n(a)/boxes
+          do b=0,boxes-1
+            f(b,a)=0d0
+            do jj=b*m,(b+1)*m-1
+              angle=-2d0*pi*jj*coord(a)/n(a)
+              f(b,a)=f(b,a)+cmplx(cos(angle),sin(angle),8)
+            enddo
+            f(b,a)=conjg(f(b,a))/m
+          enddo
+        enddo
+        do i2=0,boxes-1
+          do i1=0,boxes-1
+            plane(i1,i2)=c*f(i1,1)*f(i2,2)
+          enddo
+        enddo
+        do i3=0,boxes-1
+          idx=i3*boxes*boxes
+          do i2=0,boxes-1
+            do i1=0,boxes-1
+              v(idx+i1+boxes*i2+1)=v(idx+i1+boxes*i2+1)+plane(i1,i2)*f(i3,3)
+            enddo
+          enddo
+        enddo
+      enddo
+    end subroutine quadrature_vector
   end subroutine longwave_integrate
 
   subroutine legendre(nodes,weights)
