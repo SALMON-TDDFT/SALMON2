@@ -9,8 +9,10 @@ import tempfile
 root = Path(__file__).resolve().parents[2]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--build', type=Path, required=True)
+parser.add_argument('--threads',type=int,default=1)
 parser.add_argument('--ranks', type=int, nargs='+', default=[1, 3, 8])
 args = parser.parse_args()
+if args.threads<1:parser.error('threads must be positive')
 build = args.build.resolve()
 checker = root/'tools/check_forbidden_eigensolvers.py'
 subprocess.run(['python3', str(checker), '--source-root', str(root/'src')], check=True)
@@ -31,7 +33,7 @@ for item in original[1:]:
         link.append(str((build/'src'/item).resolve()))
     else:
         link.append(item)
-env = dict(os.environ, OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', VECLIB_MAXIMUM_THREADS='1')
+env = dict(os.environ, OMP_NUM_THREADS=str(args.threads), OPENBLAS_NUM_THREADS='1', VECLIB_MAXIMUM_THREADS='1')
 with tempfile.TemporaryDirectory(prefix='hsex-pair-workspaces-') as directory:
     work = Path(directory)
     for name in ('pair_fft_workspace', 'peierls_grid'):

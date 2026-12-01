@@ -1592,3 +1592,23 @@ Verification includes direct Fourier sums for 1/3/8 MPI with uneven ownership,
 compact/full image phase and derivatives on skew cells, fixed-orbital energy
 current derivatives, midpoint operators with different incoming/predictor A,
 and LiF native RT comparison against the original path.
+
+### Exact streamed-RT performance optimizations
+
+The pair FFT uses cache-blocked transposes; layout, normalization and MPI ownership
+are unchanged. Streamed gauge assembly tabulates exact image-averaged phases and
+first derivatives over unique regular-grid displacements, retaining all tied images.
+The table is reused only at exactly unchanged A. Its optional memory budget is two
+complex pair-tile buffers per rank, derived from `hsex_rt_pair_columns`, Nk and MPI
+size. If that budget is exceeded, the original scalar gauge routine is used;
+this changes performance only. Allocation or nonfinite-value errors are rejected.
+
+At equal incoming/current A, midpoint density outer products are averaged in k
+space before one FFT. At different A, the two independent Fourier offsets and
+real-space average are retained. No tolerance on A or physical truncation is used.
+`HSEX_STREAMED_COMBINED_MIDPOINTS` records use of this exact linearity reduction;
+`HSEX_STREAMED_GAUGE_EXPANDED` reports the cache path and derived byte budget.
+`HSEX_STREAMED_SECONDS` lists rank-maximum accumulated prepare, allocation, outer
+product, forward, W-read/check, gauge/kernel, backward, storage and Hermitianization
+intervals. These are per-rank phase maxima, not an MPI-wait breakdown. Whole-step
+wall time and sum of sampled rank RSS should also be reported for performance claims.

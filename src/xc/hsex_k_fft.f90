@@ -106,7 +106,7 @@ contains
     complex(8),intent(in)::pk(:,:),offset(:)
     integer,intent(in)::comm
     complex(8),intent(out)::density(:,:)
-    integer::p,j,l,lo,m,i,threads
+    integer::p,j,l,lo,m,i,threads,lb,jb,k,kb
     ! A tile belongs to one destination rank and local k column. Padding is
     ! initialized by its owner, without a separate serial full-buffer clear.
     !$omp parallel do collapse(2) schedule(static) if(size(state%send)>=65536) private(lo,m,i)
@@ -120,22 +120,32 @@ contains
     enddo
     !$omp end parallel do
     call workspace_exchange(state,comm)
-    ! Each row owns a contiguous k FFT. Walk k inside the row rather than
-    ! striding between FFTs for every received k column.
-    !$omp parallel do schedule(static) if(size(state%work)>=65536) private(p,j,i)
-    do l=1,state%my_count
+    ! Cache-block the transpose: neither operand walks hundreds of distinct
+    ! pages before reusing a cache line. Blocks own disjoint pair rows.
+    !$omp parallel do schedule(static) if(size(state%work)>=65536) private(p,j,jb,l,i)
+    do lb=1,state%my_count,32
       do p=1,state%np
-        do j=1,state%counts(p)
-          i=state%rows*((p-1)*state%max_k+j-1)
-          state%work(state%slots(state%starts(p)+j-1)+(l-1)*state%nk)=state%recv(i+l)
+        do jb=1,state%counts(p),32
+          do l=lb,min(lb+31,state%my_count)
+            do j=jb,min(jb+31,state%counts(p))
+              i=state%rows*((p-1)*state%max_k+j-1)
+              state%work(state%slots(state%starts(p)+j-1)+(l-1)*state%nk)=state%recv(i+l)
+            enddo
+          enddo
         enddo
       enddo
     enddo
     !$omp end parallel do
     call collinear_fft_execute(state%plans,state%work,FFTW_FORWARD_DIRECTION,threads)
-    !$omp parallel do schedule(static) if(size(state%work)>=65536)
-    do l=1,state%my_count
-      density(l,:)=state%work((l-1)*state%nk+1:l*state%nk)*conjg(offset)/state%nk
+    !$omp parallel do schedule(static) if(size(state%work)>=65536) private(kb,l,k)
+    do lb=1,state%my_count,32
+      do kb=1,state%nk,32
+        do l=lb,min(lb+31,state%my_count)
+          do k=kb,min(kb+31,state%nk)
+            density(l,k)=state%work(k+(l-1)*state%nk)*conjg(offset(k))/state%nk
+          enddo
+        enddo
+      enddo
     enddo
     !$omp end parallel do
   end subroutine
@@ -147,21 +157,41 @@ contains
     complex(8),intent(in)::kernel(:,:),offset(:)
     integer,intent(in)::comm
     complex(8),intent(out)::act(:,:)
-    integer::p,j,l,lo,m,i,threads
-    !$omp parallel do schedule(static) if(size(state%work)>=65536)
-    do l=1,state%my_count
-      state%work((l-1)*state%nk+1:l*state%nk)=kernel(l,:)*offset
+    integer::p,j,l,lo,m,i,threads,lb,jb,k,kb
+    !$omp parallel do schedule(static) if(size(state%work)>=65536) private(kb,l,k)
+    do lb=1,state%my_count,32
+      do kb=1,state%nk,32
+        do l=lb,min(lb+31,state%my_count)
+          do k=kb,min(kb+31,state%nk)
+            state%work(k+(l-1)*state%nk)=kernel(l,k)*offset(k)
+          enddo
+        enddo
+      enddo
     enddo
     !$omp end parallel do
     call collinear_fft_execute(state%plans,state%work,FFTW_BACKWARD_DIRECTION,threads)
-    !$omp parallel do collapse(2) schedule(static) if(size(state%send)>=65536) private(i,l)
+    !$omp parallel do collapse(2) schedule(static) if(size(state%send)>=65536) private(i)
     do p=1,state%np
       do j=1,state%max_k
         i=state%rows*((p-1)*state%max_k+j-1)
-        state%send(i+1:i+state%rows)=0d0
-        if(j>state%counts(p))cycle
-        do l=1,state%my_count
-          state%send(i+l)=state%work(state%slots(state%starts(p)+j-1)+(l-1)*state%nk)
+        if(j>state%counts(p))then
+          state%send(i+1:i+state%rows)=0d0
+        else
+          state%send(i+state%my_count+1:i+state%rows)=0d0
+        endif
+      enddo
+    enddo
+    !$omp end parallel do
+    !$omp parallel do schedule(static) if(size(state%work)>=65536) private(p,jb,j,l,i)
+    do lb=1,state%my_count,32
+      do p=1,state%np
+        do jb=1,state%counts(p),32
+          do l=lb,min(lb+31,state%my_count)
+            do j=jb,min(jb+31,state%counts(p))
+              i=state%rows*((p-1)*state%max_k+j-1)
+              state%send(i+l)=state%work(state%slots(state%starts(p)+j-1)+(l-1)*state%nk)
+            enddo
+          enddo
         enddo
       enddo
     enddo

@@ -101,6 +101,23 @@ if(rank==0)then
  open(12,file='midpoint-action.bin',access='stream',form='unformatted',status='replace')
  write(12)total_action;close(12)
 endif
+hx%zwf=0d0
+call hsex_stage(sys,mg,info,orb,ac,0)
+do i=info%ik_s,info%ik_e
+ orb%zwf(:,:,:,1,:,i,1)=reshape(initial(:,:,i),[4,4,4,2])
+enddo
+call hsex_stage(sys,mg,info,orb,ac,1)
+call hsex_add(sys,mg,info,orb,hx)
+local_action=0d0
+local_action(:,:,info%ik_s:info%ik_e)=reshape(hx%zwf,[64,2,info%numk])
+call MPI_Allreduce(local_action,total_action,size(local_action),MPI_DOUBLE_COMPLEX,MPI_SUM,MPI_COMM_WORLD,ierr)
+if(rank==0)then
+ open(12,file='same-A-action.bin',access='stream',form='unformatted',status='replace')
+ write(12)total_action;close(12)
+endif
+do i=info%ik_s,info%ik_e
+ orb%zwf(:,:,:,1,:,i,1)=reshape(excited(:,:,i),[4,4,4,2])
+enddo
 a=[.13d0,.07d0,-.04d0];""")
 if args.cohsex:
  driver=driver.replace('only:num_kgrid,cval','only:num_kgrid,cval,yn_hsex_cohsex')
@@ -205,6 +222,8 @@ for ranks in args.ranks:
   record['restart_with_different_initial_W0']='PASS'
  if not args.cohsex:
   action=np.fromfile(tmp/'midpoint-action.bin','c16')
+  same_a_action=np.fromfile(tmp/'same-A-action.bin','c16')
+  action_records[str(ranks)+'_same_A']=same_a_action
   action_records[str(ranks)]=action
   record['midpoint_action_norm']=float(np.linalg.norm(action))
   if args.reference_report:
@@ -214,8 +233,9 @@ for ranks in args.ranks:
    action_error=float(np.max(abs(action-original_action)))
    current_error=float(np.max(abs(j-np.array(ref['J_number']))))
    energy_error=abs(e0-ref['E_exchange'])
-   assert max(action_error,current_error,energy_error)<1e-11,(action_error,current_error,energy_error)
-   record['legacy_difference']={'midpoint_action':action_error,'current':current_error,'energy':energy_error}
+   same_a_error=float(np.max(abs(same_a_action-np.load(args.reference_report.with_suffix('.npz'))[str(ranks)+'_same_A'])))
+   assert max(action_error,same_a_error,current_error,energy_error)<1e-11,(action_error,current_error,energy_error)
+   record['legacy_difference']={'midpoint_action':action_error,'same_A_midpoint_action':same_a_error,'current':current_error,'energy':energy_error}
  records.append(record)
 print('HSEX_EXCHANGE_ENERGY_CURRENT_PASS')
 

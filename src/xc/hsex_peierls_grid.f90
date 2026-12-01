@@ -4,6 +4,13 @@ module hsex_peierls_grid
   implicit none
   private
   public :: s_peierls_grid,s_peierls_grid_table,peierls_grid_build,peierls_grid_prepare,peierls_grid_phase
+  public :: s_peierls_grid_values,peierls_grid_expand,peierls_grid_offsets,peierls_grid_batch
+  type :: s_peierls_grid_values
+    private
+    integer :: lower(3)=0,stride(3)=0
+    integer,allocatable :: translation(:),multiplicity(:)
+    complex(8),allocatable :: phase(:),gradient(:,:)
+  end type
   type :: s_peierls_grid
     private
     type(s_peierls_images) :: images
@@ -82,7 +89,6 @@ contains
   end subroutine
 
   subroutine peierls_grid_phase(cache,table,ac,pair,r,f,multiplicity,df)
-    use hsex_peierls, only: peierls_phase
     implicit none
     type(s_peierls_grid),intent(in) :: cache
     type(s_peierls_grid_table),intent(in) :: table
@@ -91,13 +97,27 @@ contains
     complex(8),intent(out) :: f
     integer,intent(out) :: multiplicity
     complex(8),optional,intent(out) :: df(3)
-    integer :: a,b,n,ia(3),ib(3),delta(3),site(3),wrap(3)
-    integer(8) :: index
-    complex(8) :: phase,g(3)
-    real(8) :: shift(3)
+    integer :: a,b,n,ia(3),ib(3),delta(3)
     n=cache%boxes;a=mod(pair-1,n**3);b=(pair-1)/n**3
     ia=[mod(a,n),mod(a/n,n),a/n**2];ib=[mod(b,n),mod(b/n,n),b/n**2]
     delta=cache%lattice(:,r)*n-ia+ib
+    call displacement_phase(cache,table,ac,delta,f,multiplicity,df)
+  end subroutine
+
+  subroutine displacement_phase(cache,table,ac,delta,f,multiplicity,df)
+    use hsex_peierls, only: peierls_phase
+    implicit none
+    type(s_peierls_grid),intent(in) :: cache
+    type(s_peierls_grid_table),intent(in) :: table
+    real(8),intent(in) :: ac(3)
+    integer,intent(in) :: delta(3)
+    complex(8),intent(out) :: f
+    integer,intent(out) :: multiplicity
+    complex(8),optional,intent(out) :: df(3)
+    integer :: site(3),wrap(3)
+    integer(8) :: index
+    complex(8) :: phase,g(3)
+    real(8) :: shift(3)
     site=modulo(delta,cache%mesh)
     where(2*site>=cache%mesh)site=site-cache%mesh
     wrap=(delta-site)/cache%mesh
@@ -117,5 +137,92 @@ contains
       call peierls_phase(cache%images,table%images,index,f,multiplicity)
     endif
     f=phase*f
+  end subroutine
+
+  ! Tabulate every possible regular-grid displacement, not every pair/R.
+  ! Its extent is only (mesh+1)*boxes-1 per axis. Equal-image averaging and
+  ! wrap derivatives are evaluated by the same scalar routine as the reference.
+  subroutine peierls_grid_expand(cache,ac,values,status,max_bytes)
+    use hsex_screen_math, only: screen_finite
+    implicit none
+    type(s_peierls_grid),intent(in) :: cache
+    real(8),intent(in) :: ac(3)
+    type(s_peierls_grid_values),intent(out) :: values
+    integer,intent(out) :: status
+    type(s_peierls_grid_table) :: table
+    integer(8),optional,intent(in) :: max_bytes
+    integer :: extent(3),i,j,k,index,delta(3),l
+    integer(8) :: total
+    values%lower=minval(cache%lattice,dim=2)*cache%boxes-cache%boxes+1
+    extent=(maxval(cache%lattice,dim=2)-minval(cache%lattice,dim=2))*cache%boxes+2*cache%boxes-1
+    total=product(int(extent,8))
+    status=2 ! Exact scalar fallback: the expanded cache exceeds its budget/index range.
+    if(total<1.or.total>huge(index))return
+    if(present(max_bytes))then
+      if(68_8*total+4_8*size(cache%lattice,2)>max_bytes)return
+    endif
+    call peierls_grid_prepare(cache,ac,table,status)
+    if(status/=0)then
+      status=1;return
+    endif
+    values%stride=[1,extent(1),extent(1)*extent(2)]
+    allocate(values%phase(total),values%gradient(3,total),values%multiplicity(total), &
+      values%translation(size(cache%lattice,2)),stat=status)
+    if(status/=0)then
+      status=1;return
+    endif
+    do l=1,size(cache%lattice,2)
+      values%translation(l)=sum(cache%lattice(:,l)*cache%boxes*values%stride)
+    enddo
+    !$omp parallel do collapse(2) schedule(static) private(i,index,delta)
+    do k=0,extent(3)-1
+      do j=0,extent(2)-1
+        do i=0,extent(1)-1
+          delta=[i,j,k]+values%lower
+          index=1+i+extent(1)*(j+extent(2)*k)
+          call displacement_phase(cache,table,ac,delta,values%phase(index), &
+            values%multiplicity(index),values%gradient(:,index))
+        enddo
+      enddo
+    enddo
+    !$omp end parallel do
+    status=1
+    if(.not.screen_finite(values%phase).or..not.screen_finite(values%gradient))return
+    status=0
+  end subroutine
+
+  subroutine peierls_grid_offsets(cache,values,first,offsets)
+    implicit none
+    type(s_peierls_grid),intent(in) :: cache
+    type(s_peierls_grid_values),intent(in) :: values
+    integer,intent(in) :: first
+    integer,intent(out) :: offsets(:)
+    integer :: i,a,b,n,ia(3),ib(3)
+    n=cache%boxes
+    do i=1,size(offsets)
+      a=mod(first+i-2,n**3);b=(first+i-2)/n**3
+      ia=[mod(a,n),mod(a/n,n),a/n**2];ib=[mod(b,n),mod(b/n,n),b/n**2]
+      offsets(i)=1+sum((ib-ia-values%lower)*values%stride)
+    enddo
+  end subroutine
+
+  subroutine peierls_grid_batch(values,offsets,r,f,multiplicity,df)
+    implicit none
+    type(s_peierls_grid_values),intent(in) :: values
+    integer,intent(in) :: offsets(:),r
+    complex(8),intent(out) :: f(:)
+    integer,intent(out) :: multiplicity(:)
+    complex(8),optional,intent(out) :: df(:,:)
+    integer :: i,index
+    do i=1,size(offsets)
+      index=offsets(i)+values%translation(r)
+      f(i)=values%phase(index);multiplicity(i)=values%multiplicity(index)
+    enddo
+    if(present(df))then
+      do i=1,size(offsets)
+        index=offsets(i)+values%translation(r)
+        df(:,i)=values%gradient(:,index)
+      enddo
+    endif
   end subroutine
 end module

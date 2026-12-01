@@ -666,6 +666,7 @@ contains
     use structures, only: s_parallel_info
     use communication, only: comm_get_max,comm_summation,comm_is_root
     use hsex_peierls, only: peierls_moments
+    use hsex_streamed, only: streamed_report
     implicit none
     type(s_parallel_info),intent(in) :: info
     character(*),intent(in) :: label
@@ -680,6 +681,7 @@ contains
       call comm_get_max(local_max,global_max,1,info%icomm_ko)
       if(comm_is_root(info%id_ko))write(*,'(a,a,es24.16)') &
         'HSEX_STREAMED_GAUGE max_attenuation ',trim(label),global_max(1)
+      if(label=='final')call streamed_report(streamed,info)
       return
     endif
     if(.not.allocated(w))return
