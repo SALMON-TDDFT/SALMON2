@@ -369,6 +369,12 @@ contains
     real(8),allocatable :: el(:),er(:),source_norm(:)
     real(8) :: residual,roundoff,gamma,source_bound
     integer :: nl,nr,cl,cr,done_l,done_r,a,b,s,code,old_l,old_r,cases,case_index,index
+    ! The projected eigensystems and the residual bound cost O(Ngrid*n^2) per check.
+    ! Check when a basis has grown by check_growth since the previous check, or when
+    ! it stops growing; H actions and basis expansion still proceed every iteration.
+    real(8),parameter :: check_growth=1.25d0
+    integer :: checked_l,checked_r
+    logical :: check_now,stalled
     logical :: accepted,bounded,once
     statistics=s_frozen_stats();status=1
     expanded_l=0;expanded_r=0
@@ -558,6 +564,7 @@ contains
     call frozen_append_block(qr,nr,v,code)
     if(code/=0)return
     if(nl==0.or.nr==0)return
+    checked_l=0;checked_r=0;stalled=.false.
     do
       statistics%iterations=statistics%iterations+1
       do a=done_l+1,nl
@@ -581,102 +588,109 @@ contains
         endif
       enddo
       done_l=nl;done_r=nr;statistics%left_size=nl;statistics%right_size=nr
-      if(left_diag_size/=nl)then
-        al=product(ql(:,:nl),hql(:,:nl),.true.)
-        if(allocated(el))deallocate(el)
-        allocate(el(nl),stat=code)
+      check_now=stalled.or.checked_l==0.or.dble(nl)>=check_growth*checked_l.or.dble(nr)>=check_growth*checked_r
+      if(check_now)then
+        if(left_diag_size/=nl)then
+          al=product(ql(:,:nl),hql(:,:nl),.true.)
+          if(allocated(el))deallocate(el)
+          allocate(el(nl),stat=code)
+          if(code/=0)return
+          call frozen_eigh(al,el,code,eigensystem_workspace,dc_limit=eigh_limit, &
+            used_dc=eigensystem_dc,required_bytes=eigensystem_needed)
+          statistics%eigh_dc_calls=statistics%eigh_dc_calls+merge(1,0,eigensystem_dc)
+          statistics%eigh_qr_calls=statistics%eigh_qr_calls+merge(0,1,eigensystem_dc)
+          statistics%eigh_required_bytes=max(statistics%eigh_required_bytes,eigensystem_needed)
+          statistics%eigh_cached_bytes=max(statistics%eigh_cached_bytes,frozen_eigh_bytes(eigensystem_workspace))
+          if(code/=0)return
+          left_diag_size=nl
+        endif
+        if(right_diag_size/=nr)then
+          ar=product(qr(:,:nr),hqr(:,:nr),.true.)
+          if(allocated(er))deallocate(er)
+          allocate(er(nr),stat=code)
+          if(code/=0)return
+          call frozen_eigh(ar,er,code,eigensystem_workspace,dc_limit=eigh_limit, &
+            used_dc=eigensystem_dc,required_bytes=eigensystem_needed)
+          statistics%eigh_dc_calls=statistics%eigh_dc_calls+merge(1,0,eigensystem_dc)
+          statistics%eigh_qr_calls=statistics%eigh_qr_calls+merge(0,1,eigensystem_dc)
+          statistics%eigh_required_bytes=max(statistics%eigh_required_bytes,eigensystem_needed)
+          statistics%eigh_cached_bytes=max(statistics%eigh_cached_bytes,frozen_eigh_bytes(eigensystem_workspace))
+          if(code/=0)return
+          right_diag_size=nr
+        endif
+        right_spectral=cache_used.and.nr==warm_size
+        left_spectral=left_used.and.nl==left_warm_size
+        if(.not.bounded)then
+          solution%left=ql(:,:nl);solution%right=qr(:,:nr)
+        endif
+        if(allocated(solution%coefficient))deallocate(solution%coefficient,solution%residual)
+        allocate(solution%coefficient(nl,nr,size(z)*cases),solution%residual(size(z)*cases),stat=code)
         if(code/=0)return
-        call frozen_eigh(al,el,code,eigensystem_workspace,dc_limit=eigh_limit, &
-          used_dc=eigensystem_dc,required_bytes=eigensystem_needed)
-        statistics%eigh_dc_calls=statistics%eigh_dc_calls+merge(1,0,eigensystem_dc)
-        statistics%eigh_qr_calls=statistics%eigh_qr_calls+merge(0,1,eigensystem_dc)
-        statistics%eigh_required_bytes=max(statistics%eigh_required_bytes,eigensystem_needed)
-        statistics%eigh_cached_bytes=max(statistics%eigh_cached_bytes,frozen_eigh_bytes(eigensystem_workspace))
+        if(bounded)then
+          call spectral_residual_bound(ql(:,:nl),hql(:,:nl),qr(:,:nr),hqr(:,:nr),al,ar,el,er, &
+            u,c,v,z,source_norm,solution,code,extra_sources,window_time, &
+            right_last_size==nr,right_spectral,right_metrics,left_last_size==nl,left_spectral,left_metrics)
+          right_last_size=nr;left_last_size=nl
+          if(code/=0)return
+        else
+        allocate(ru(size(u,1),2*nl+size(u,2)),rv(size(v,1),2*nr+size(v,2)),stat=code)
         if(code/=0)return
-        left_diag_size=nl
-      endif
-      if(right_diag_size/=nr)then
-        ar=product(qr(:,:nr),hqr(:,:nr),.true.)
-        if(allocated(er))deallocate(er)
-        allocate(er(nr),stat=code)
+        ru(:,:nl)=ql(:,:nl);ru(:,nl+1:2*nl)=hql(:,:nl);ru(:,2*nl+1:)=u
+        rv(:,:nr)=qr(:,:nr);rv(:,nr+1:2*nr)=hqr(:,:nr);rv(:,2*nr+1:)=v
+        allocate(rc(size(ru,2),size(rv,2)),stat=code)
         if(code/=0)return
-        call frozen_eigh(ar,er,code,eigensystem_workspace,dc_limit=eigh_limit, &
-          used_dc=eigensystem_dc,required_bytes=eigensystem_needed)
-        statistics%eigh_dc_calls=statistics%eigh_dc_calls+merge(1,0,eigensystem_dc)
-        statistics%eigh_qr_calls=statistics%eigh_qr_calls+merge(0,1,eigensystem_dc)
-        statistics%eigh_required_bytes=max(statistics%eigh_required_bytes,eigensystem_needed)
-        statistics%eigh_cached_bytes=max(statistics%eigh_cached_bytes,frozen_eigh_bytes(eigensystem_workspace))
+        ! Residual factor spaces are independent of both source and spectral shift.
+        call factor(ru,residual_ru,code)
         if(code/=0)return
-        right_diag_size=nr
-      endif
-      right_spectral=cache_used.and.nr==warm_size
-      left_spectral=left_used.and.nl==left_warm_size
-      if(.not.bounded)then
-        solution%left=ql(:,:nl);solution%right=qr(:,:nr)
-      endif
-      if(allocated(solution%coefficient))deallocate(solution%coefficient,solution%residual)
-      allocate(solution%coefficient(nl,nr,size(z)*cases),solution%residual(size(z)*cases),stat=code)
-      if(code/=0)return
-      if(bounded)then
-        call spectral_residual_bound(ql(:,:nl),hql(:,:nl),qr(:,:nr),hqr(:,:nr),al,ar,el,er, &
-          u,c,v,z,source_norm,solution,code,extra_sources,window_time, &
-          right_last_size==nr,right_spectral,right_metrics,left_last_size==nl,left_spectral,left_metrics)
-        right_last_size=nr;left_last_size=nl
+        call factor(rv,residual_rv,code)
         if(code/=0)return
-      else
-      allocate(ru(size(u,1),2*nl+size(u,2)),rv(size(v,1),2*nr+size(v,2)),stat=code)
-      if(code/=0)return
-      ru(:,:nl)=ql(:,:nl);ru(:,nl+1:2*nl)=hql(:,:nl);ru(:,2*nl+1:)=u
-      rv(:,:nr)=qr(:,:nr);rv(:,nr+1:2*nr)=hqr(:,:nr);rv(:,2*nr+1:)=v
-      allocate(rc(size(ru,2),size(rv,2)),stat=code)
-      if(code/=0)return
-      ! Residual factor spaces are independent of both source and spectral shift.
-      call factor(ru,residual_ru,code)
-      if(code/=0)return
-      call factor(rv,residual_rv,code)
-      if(code/=0)return
-      do case_index=1,cases
-        source_c=c
-        if(case_index>1)source_c=extra_sources(:,:,case_index-1)
-        rhs=product(product(ql(:,:nl),u,.true.),product(source_c,product(v,qr(:,:nr),.true.)))
-        rotated=product(al,product(rhs,ar),.true.)
-        do s=1,size(z)
-          index=(case_index-1)*size(z)+s
-          if(source_norm(case_index)==0d0)then
-            solution%coefficient(:,:,index)=0d0;solution%residual(index)=0d0
-            cycle
-          endif
-          rhs=rotated
-          do b=1,nr
-            do a=1,nl
-              rhs(a,b)=rhs(a,b)/(z(s)-el(a)+er(b))
+        do case_index=1,cases
+          source_c=c
+          if(case_index>1)source_c=extra_sources(:,:,case_index-1)
+          rhs=product(product(ql(:,:nl),u,.true.),product(source_c,product(v,qr(:,:nr),.true.)))
+          rotated=product(al,product(rhs,ar),.true.)
+          do s=1,size(z)
+            index=(case_index-1)*size(z)+s
+            if(source_norm(case_index)==0d0)then
+              solution%coefficient(:,:,index)=0d0;solution%residual(index)=0d0
+              cycle
+            endif
+            rhs=rotated
+            do b=1,nr
+              do a=1,nl
+                rhs(a,b)=rhs(a,b)/(z(s)-el(a)+er(b))
+              enddo
             enddo
+            solution%coefficient(:,:,index)=product(al,product(rhs,ar,bc=.true.))
+            rc=0d0
+            rc(:nl,:nr)=z(s)*solution%coefficient(:,:,index)
+            rc(nl+1:2*nl,:nr)=-solution%coefficient(:,:,index)
+            rc(:nl,nr+1:2*nr)=solution%coefficient(:,:,index)
+            rc(2*nl+1:,2*nr+1:)=-source_c
+            small=product(residual_ru,product(rc,residual_rv,bc=.true.))
+            residual=sqrt(sum(abs(small)**2))/source_norm(case_index)
+            ! Retain the previous, conservative bound despite the smaller factors.
+            gamma=16d0*epsilon(residual)*max(size(u,1),size(v,1),3*nl+size(u,2),3*nr+size(v,2))
+            roundoff=gamma*(sqrt(sum(abs(solution%coefficient(:,:,index))**2))* &
+              (abs(z(s))+sqrt(sum(abs(hql(:,:nl))**2))+sqrt(sum(abs(hqr(:,:nr))**2)))+ &
+              sqrt(sum(abs(u)**2)*sum(abs(source_c)**2)*sum(abs(v)**2)))/source_norm(case_index)
+            solution%residual(index)=residual+roundoff
           enddo
-          solution%coefficient(:,:,index)=product(al,product(rhs,ar,bc=.true.))
-          rc=0d0
-          rc(:nl,:nr)=z(s)*solution%coefficient(:,:,index)
-          rc(nl+1:2*nl,:nr)=-solution%coefficient(:,:,index)
-          rc(:nl,nr+1:2*nr)=solution%coefficient(:,:,index)
-          rc(2*nl+1:,2*nr+1:)=-source_c
-          small=product(residual_ru,product(rc,residual_rv,bc=.true.))
-          residual=sqrt(sum(abs(small)**2))/source_norm(case_index)
-          ! Retain the previous, conservative bound despite the smaller factors.
-          gamma=16d0*epsilon(residual)*max(size(u,1),size(v,1),3*nl+size(u,2),3*nr+size(v,2))
-          roundoff=gamma*(sqrt(sum(abs(solution%coefficient(:,:,index))**2))* &
-            (abs(z(s))+sqrt(sum(abs(hql(:,:nl))**2))+sqrt(sum(abs(hqr(:,:nr))**2)))+ &
-            sqrt(sum(abs(u)**2)*sum(abs(source_c)**2)*sum(abs(v)**2)))/source_norm(case_index)
-          solution%residual(index)=residual+roundoff
         enddo
-      enddo
-      deallocate(ru,rv,rc,residual_ru,residual_rv)
-      endif
-      if(.not.screen_finite(solution%residual).or..not.screen_finite(solution%coefficient))then
-        status=1;return
-      endif
-      if(maxval(solution%residual)<=tolerance)then
-        call retain_left()
-        call retain_right()
-        status=0;return
+        deallocate(ru,rv,rc,residual_ru,residual_rv)
+        endif
+        if(.not.screen_finite(solution%residual).or..not.screen_finite(solution%coefficient))then
+          status=1;return
+        endif
+        if(maxval(solution%residual)<=tolerance)then
+          call retain_left()
+          call retain_right()
+          status=0;return
+        endif
+        checked_l=nl;checked_r=nr
+        if(stalled)then
+          status=2;return
+        endif
       endif
       old_l=nl;old_r=nr
       if(present(precondition_left))then
@@ -728,7 +742,10 @@ contains
       endif
       expanded_l=done_l;expanded_r=done_r
       if(old_l==nl.and.old_r==nr)then
-        status=2;return
+        if(checked_l==nl.and.checked_r==nr)then
+          status=2;return
+        endif
+        stalled=.true.
       endif
     enddo
   contains
