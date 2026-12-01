@@ -22,7 +22,8 @@ contains
     end if
   end subroutine init_handle_if_needed
 
-  integer(4) function cublasZgemmStridedBatch_wrapper(transa, transb, m, n, k, alpha, Aarray, lda, strideA, Barray, ldb, strideB, beta, Carray, ldc, strideC, batchCount)
+  integer(4) function cublasZgemmStridedBatch_wrapper(transa, transb, m, n, k, alpha, Aarray, lda, strideA, &
+                                                      Barray, ldb, strideB, beta, Carray, ldc, strideC, batchCount)
     implicit none
 
     integer, intent(in) :: transa, transb
@@ -36,7 +37,8 @@ contains
 
     call init_handle_if_needed()
 
-    cublasZgemmStridedBatch_wrapper = cublasZgemmStridedBatched(cublas_handle, transa, transb, m, n, k, alpha, Aarray, lda, strideA, &
+    cublasZgemmStridedBatch_wrapper = cublasZgemmStridedBatched(cublas_handle, transa, transb, m, n, k, alpha, &
+      Aarray, lda, strideA, &
       Barray, ldb, strideB, beta, Carray, ldc, strideC, batchCount)
   end function cublasZgemmStridedBatch_wrapper
 end module

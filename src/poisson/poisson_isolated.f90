@@ -937,7 +937,8 @@ subroutine poisson_boundary(lg,mg,info,system,poisson,trho,wk2)
 
 #ifdef USE_OPENACC
 !$acc data &
-!$acc copyin(myrank_xyz(:), istart(:), iend(:), itrho(:), coordinate(:,:), poisson, poisson%ig_bound(:,:,:), center_trho(:,:), rholm(:,:)) &
+!$acc copyin(myrank_xyz(:), istart(:), iend(:), itrho(:), coordinate(:,:), poisson, poisson%ig_bound(:,:,:)) &
+!$acc copyin(center_trho(:,:), rholm(:,:)) &
 !$acc copy(poisson%wkbound2(:))
 
 !$acc parallel default(none) &

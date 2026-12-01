@@ -198,7 +198,8 @@ block
     call comm_get_max(diagnostic_metrics,diagnostic_global,5,info%icomm_rko)
     if(comm_is_root(nproc_id_global))then
       if(diagnostic_flag>=2)write(*,'(a,i0)') 'HSE_FIXED_H_STAGE initial/solver/finalRitz: ',diagnostic_stage
-      write(*,'(a,5es24.16)') 'HSE_STATIONARITY gram_error/hermitian_error_Ha/commutator_Ha/outside_Ha/within_Ha: ',diagnostic_global
+      write(*,'(a,5es24.16)') 'HSE_STATIONARITY gram_error/hermitian_error_Ha/commutator_Ha/outside_Ha/within_Ha: ', &
+        diagnostic_global
     endif
     enddo
     if(comm_is_root(nproc_id_global)) &

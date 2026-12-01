@@ -81,7 +81,8 @@ contains
     enddo;enddo;enddo
     ok=.true.
   end function
-  subroutine exx_ptcn_solve(u,dt,dv,action,precondition,norm,x,error,builds,apps,ierr,noccupied,use_anderson,initial_guess,initial_hu,endpoint_hu,projection,consensus,mixing_reduce)
+  subroutine exx_ptcn_solve(u,dt,dv,action,precondition,norm,x,error,builds,apps,ierr,noccupied,use_anderson, &
+                            initial_guess,initial_hu,endpoint_hu,projection,consensus,mixing_reduce)
     implicit none
     complex(8),intent(in) :: u(:,:,:)
     real(8),intent(in) :: dt,dv

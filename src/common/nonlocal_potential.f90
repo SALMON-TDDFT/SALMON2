@@ -200,7 +200,9 @@ subroutine zpseudo(tpsi,htpsi,info,nspin,ppg)
 #if defined(USE_OPENACC) && defined(USE_CUDA)
   integer :: n,natom
   interface
-    subroutine zpseudo_cuda(htpsi_zwf,n,im_s,im_e,ik_s,ik_e,io_s,io_e,Nspin,Nlma,ppg_nps,natom,mg_is_array_1,mg_ie_array_1,mg_is_array_2,mg_ie_array_2,mg_is_array_3,mg_ie_array_3,ppg_ia_tbl,ppg_mps,ppg_jxyz,ppg_zekr_uV,ppg_rinv_uvu,tpsi_zwf) bind(c)
+    subroutine zpseudo_cuda(htpsi_zwf,n,im_s,im_e,ik_s,ik_e,io_s,io_e,Nspin,Nlma,ppg_nps,natom, &
+                            mg_is_array_1,mg_ie_array_1,mg_is_array_2,mg_ie_array_2,mg_is_array_3,mg_ie_array_3, &
+                            ppg_ia_tbl,ppg_mps,ppg_jxyz,ppg_zekr_uV,ppg_rinv_uvu,tpsi_zwf) bind(c)
       import
       ! Input integer
       integer(c_int), intent(in), value :: n
@@ -221,14 +223,16 @@ subroutine zpseudo(tpsi,htpsi,info,nspin,ppg)
       integer(c_int), intent(in), value :: mg_is_array_3
       integer(c_int), intent(in), value :: mg_ie_array_3
       ! Output
-      complex(c_double_complex), intent(inout) :: htpsi_zwf(mg_is_array_1:mg_ie_array_1, mg_is_array_2:mg_ie_array_2, mg_is_array_2:mg_ie_array_3, Nspin, io_e:io_s, ik_s:ik_e, im_s:im_e)
+      complex(c_double_complex), intent(inout) :: htpsi_zwf(mg_is_array_1:mg_ie_array_1, mg_is_array_2:mg_ie_array_2, &
+                                                            mg_is_array_2:mg_ie_array_3, Nspin, io_e:io_s, ik_s:ik_e, im_s:im_e)
       ! Input
       integer(c_int)           , intent(in) :: ppg_ia_tbl(n * natom)
       integer(c_int)           , intent(in) :: ppg_mps(natom)
       integer(c_int)           , intent(in) :: ppg_jxyz(3, ppg_nps, natom)
       complex(c_double_complex), intent(in) :: ppg_zekr_uV(ppg_nps, ppg_Nlma, ik_s:ik_e)
       real(c_double)           , intent(in) :: ppg_rinv_uvu(n * natom)
-      complex(c_double_complex), intent(in) :: tpsi_zwf(mg_is_array_1:mg_ie_array_1, mg_is_array_2:mg_ie_array_2,mg_is_array_2:mg_ie_array_3, Nspin, io_e:io_s, ik_s:ik_e, im_s:im_e)
+      complex(c_double_complex), intent(in) :: tpsi_zwf(mg_is_array_1:mg_ie_array_1, mg_is_array_2:mg_ie_array_2, &
+                                                        mg_is_array_2:mg_ie_array_3, Nspin, io_e:io_s, ik_s:ik_e, im_s:im_e)
     end subroutine zpseudo_cuda
   end interface
 #endif

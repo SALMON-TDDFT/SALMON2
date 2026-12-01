@@ -589,7 +589,7 @@ contains
     return
   end subroutine write_tm_data
 
-  !===================================================================================================================================
+  !=================================================================================================================================
 
   subroutine write_xyz(comment,action,rvf,system,ofl)
   ! Write xyz in xyz format but also velocity and force are printed if necessary
