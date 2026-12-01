@@ -3,6 +3,7 @@ module hsex_peierls
   implicit none
   private
   public :: s_peierls_images,s_peierls_table,peierls_build,peierls_prepare,peierls_moments
+  public :: peierls_phase
   type :: s_peierls_images
     private
     integer(8),allocatable :: first(:)
@@ -211,4 +212,36 @@ contains
     f=f/count;df=df/count;d2f=d2f/count
     if(present(multiplicity))multiplicity=int(count)
   end subroutine peierls_moments
+
+  ! Image-averaged phase and, optionally, its first A derivative. Cheaper than
+  ! peierls_moments on the per-stage pair loop, which never needs the Hessian.
+  subroutine peierls_phase(cache,table,index,f,multiplicity,df)
+    implicit none
+    type(s_peierls_images),intent(in) :: cache
+    type(s_peierls_table),intent(in) :: table
+    integer(8),intent(in) :: index
+    complex(8),intent(out) :: f
+    integer,intent(out) :: multiplicity
+    complex(8),optional,intent(out) :: df(3)
+    integer(8) :: j,first,last
+    first=cache%first(index);last=cache%first(index+1)-1
+    multiplicity=int(last-first+1)
+    if(multiplicity==1)then
+      f=table%phase(cache%image(first))
+      if(present(df))df=table%gradient(:,cache%image(first))
+      return
+    endif
+    f=0d0
+    do j=first,last
+      f=f+table%phase(cache%image(j))
+    enddo
+    f=f/multiplicity
+    if(present(df))then
+      df=0d0
+      do j=first,last
+        df=df+table%gradient(:,cache%image(j))
+      enddo
+      df=df/multiplicity
+    endif
+  end subroutine peierls_phase
 end module hsex_peierls

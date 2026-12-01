@@ -5,7 +5,7 @@
 module hsex_ace
   implicit none
   private
-  public :: ace_factor,ace_apply
+  public :: ace_factor,ace_factor_action,ace_apply
 contains
   logical function finite_complex(a) result(ok)
     use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
@@ -31,8 +31,8 @@ contains
     integer,intent(in) :: sign
     complex(8),intent(out) :: factor(:,:)
     integer,intent(out) :: status
-    complex(8),allocatable :: hp(:,:),m(:,:)
-    integer :: na,no,ng,g,j,info
+    complex(8),allocatable :: hp(:,:)
+    integer :: na,no,ng
     status=1;factor=0d0
     na=size(sigma,1);no=size(p,2);ng=size(projector)
     if(size(sigma,2)/=na.or.size(p,1)/=na.or.no<1.or.na<1)return
@@ -41,8 +41,31 @@ contains
     if(minval(box)<1.or.maxval(box)>na)return
     status=2
     if(.not.finite_complex(sigma).or..not.finite_complex(p))return
-    allocate(hp(na,no),m(no,no))
+    allocate(hp(na,no))
     call zgemm('N','N',na,no,na,(1d0,0d0),sigma,na,p,na,(0d0,0d0),hp,na)
+    call ace_factor_action(hp,p,projector,box,hvol,sign,factor,status)
+  end subroutine ace_factor
+
+  ! Same factor from a precomputed box action hp = sigma P (avoids passes over sigma).
+  subroutine ace_factor_action(hp,p,projector,box,hvol,sign,factor,status)
+    implicit none
+    complex(8),intent(in) :: hp(:,:),p(:,:),projector(:)
+    integer,intent(in) :: box(:)
+    real(8),intent(in) :: hvol
+    integer,intent(in) :: sign
+    complex(8),intent(out) :: factor(:,:)
+    integer,intent(out) :: status
+    complex(8),allocatable :: m(:,:)
+    integer :: na,no,ng,g,j,info
+    status=1;factor=0d0
+    na=size(hp,1);no=size(hp,2);ng=size(projector)
+    if(size(p,1)/=na.or.size(p,2)/=no.or.no<1.or.na<1)return
+    if(size(box)/=ng.or.size(factor,1)/=ng.or.size(factor,2)/=no)return
+    if(abs(sign)/=1.or.hvol<=0d0)return
+    if(minval(box)<1.or.maxval(box)>na)return
+    status=2
+    if(.not.finite_complex(hp).or..not.finite_complex(p))return
+    allocate(m(no,no))
     ! M = P^H sigma P equals hvol <psi|S|psi> for the grid operator S.
     call zgemm('C','N',no,no,na,cmplx(dble(sign),0d0,8),p,na,hp,na,(0d0,0d0),m,no)
     m=.5d0*(m+conjg(transpose(m)))
@@ -60,7 +83,7 @@ contains
     status=2
     if(.not.finite_complex(factor))return
     status=0
-  end subroutine ace_factor
+  end subroutine ace_factor_action
 
   ! y = y + sign * X (hvol X^H x)
   subroutine ace_apply(factor,x,hvol,sign,y)
