@@ -235,6 +235,10 @@ contains
     complex(8),intent(out) :: point(:,:),average(:,:)
     integer,intent(out) :: status
     complex(8),allocatable :: forms(:,:),projected(:,:),previous(:,:),previous_regular(:,:),regular(:,:),vector(:)
+    ! Quadrature vectors of one polar node are accumulated with one rank-k update (BLAS3).
+    complex(8),allocatable :: columns(:,:),accumulated(:,:),pt(:,:)
+    real(8) :: tensor(3,3),scale
+    integer :: ncol
     real(8),allocatable :: bare(:),nodes(:),weights(:),radial(:),radial_weight(:)
     real(8) :: pi,qc,mu,phi,direction(3),denom,weight,radius,error,coords(3,size(g,2)+1)
     real(8) :: rec_inverse(3,3),rec_work(3,3)
@@ -256,6 +260,8 @@ contains
     if(info/=0)return
     allocate(forms(na,nb+1),bare(nb),projected(na,3),previous(na,na),previous_regular(na,na),regular(na,na),vector(na),stat=info)
     if(info/=0)return
+    allocate(accumulated(na,na),pt(na,3),stat=info)
+    if(info/=0)return
     coords(:,1)=0d0;coords(:,2:)=dble(g)
     call screen_forms(n,boxes,coords,forms)
     do i=1,nb
@@ -274,19 +280,31 @@ contains
       call legendre(nodes,weights)
       call legendre(radial,radial_weight)
       radial=(1d0+radial)/2d0;radial_weight=radial_weight/2d0
-      average=base;regular=base
+      ! regular = base + sum_dir weight (P d)(P d)^H = base + P T P^H with a 3x3 tensor T.
+      ! average = base + sum_nodes c v v^H, accumulated per polar node by zherk.
+      tensor=0d0;accumulated=0d0
+      allocate(columns(na,2*order*nrad),stat=info)
+      if(info/=0)return
       do polar=1,order
-        mu=nodes(polar)
+        mu=nodes(polar);ncol=2*order*nrad
         do azimuth=1,2*order
           phi=pi*(azimuth-.5d0)/order
           direction=[sqrt(1d0-mu*mu)*cos(phi),sqrt(1d0-mu*mu)*sin(phi),mu]
           denom=dot_product(direction,matmul(macro,direction))
           weight=weights(polar)/(4d0*order*vol*denom)
-          vector=matmul(projected,direction)
-          do j=1,na
-            regular(:,j)=regular(:,j)+weight*vector*conjg(vector(j))
+          do j=1,3
+            tensor(:,j)=tensor(:,j)+weight*direction*direction(j)
           enddo
+        enddo
+        ! Columns are independent; each thread owns its form-factor workspace.
+        !$omp parallel do collapse(2) schedule(static) default(shared) &
+        !$omp& private(azimuth,rad,phi,direction,denom,weight,radius,coords,forms,vector,scale,i)
+        do azimuth=1,2*order
           do rad=1,nrad
+            phi=pi*(azimuth-.5d0)/order
+            direction=[sqrt(1d0-mu*mu)*cos(phi),sqrt(1d0-mu*mu)*sin(phi),mu]
+            denom=dot_product(direction,matmul(macro,direction))
+            weight=weights(polar)/(4d0*order*vol*denom)
             radius=qc*radial(rad)
             ! Only the analytic head/wings are continued inside this mini BZ.
             ! The finite-G body uses its q=0 limit. Box form factors retain
@@ -301,12 +319,20 @@ contains
             enddo
             vector=sqrt(4d0*pi)/radius*conjg(forms(:,1))
             if(nb>0)vector=vector-matmul(matmul(conjg(forms(:,2:)),screened),direction)
-            do j=1,na
-              average(:,j)=average(:,j)+weight*3d0*radial(rad)**2*radial_weight(rad)*vector*conjg(vector(j))
-            enddo
+            scale=weight*3d0*radial(rad)**2*radial_weight(rad)
+            columns(:,(azimuth-1)*nrad+rad)=sqrt(max(scale,0d0))*vector
           enddo
         enddo
+        !$omp end parallel do
+        call zherk('L','N',na,ncol,1d0,columns,na,1d0,accumulated,na)
       enddo
+      deallocate(columns)
+      do j=2,na
+        accumulated(1:j-1,j)=conjg(accumulated(j,1:j-1))
+      enddo
+      average=base+accumulated
+      pt=matmul(projected,cmplx(tensor,0d0,8))
+      regular=base+matmul(pt,conjg(transpose(projected)))
       deallocate(nodes,weights,radial,radial_weight)
       if(iteration>1)then
         error=max(maxval(abs(average-previous)),maxval(abs(regular-previous_regular)))/ &
