@@ -38,6 +38,8 @@ if(USE_HSE)
     ../../tools/hsex/native/q_response.f90
     hsex_screen_math.f90
     hsex_peierls.f90
+    hsex_peierls_grid.f90
+    hsex_streamed.f90
     hsex_projection.f90
     hsex_pdep.f90
     hsex_pdep_q.f90

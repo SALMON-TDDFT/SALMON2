@@ -132,7 +132,8 @@ TE : do itt=Mit+1,nt
 
   step_wall_elapsed=step_wall_clock()-step_wall_start
   write(*,'(a,2i10,es24.15)') 'STEP_WALL rank/step/seconds: ',nproc_id_global,itt,step_wall_elapsed
-  is_checkpoint_iter = (checkpoint_interval >= 1) .and. (mod(itt,checkpoint_interval) == 0)
+  is_checkpoint_iter=.false.
+  if(checkpoint_interval>=1)is_checkpoint_iter=mod(itt,checkpoint_interval)==0
   ! timer_now is a local elapsed duration; absolute cross-node clock offsets cancel.
   is_shutdown_time   = (time_shutdown > 0d0) .and. (timer_now(LOG_TOTAL) > time_shutdown)
   call comm_bcast(is_shutdown_time,nproc_group_global)

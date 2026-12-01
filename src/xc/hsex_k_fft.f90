@@ -1,23 +1,53 @@
-! Transpose k-owned density matrices to pair owners, as in exx_k_exchange.
-! Each pair owner performs both k transforms using the collinear HSE FFT plans.
+! Pair-owned k transforms. Explicit workspaces permit bounded pair-tile operation.
 #include "config.h"
 module hsex_k_fft
   use exx_collinear_fft, only: collinear_fft_plans
   implicit none
   private
   public :: hsex_fft_init,hsex_forward,hsex_backward
-  ! Private plans and transpose buffers persist across HSEX Hamiltonian calls.
-  ! They belong to the single active system initialized by hsex_fft_init.
-  type(collinear_fft_plans) :: plans
-  integer,allocatable :: starts(:),counts(:),slots(:)
-  integer :: rows,total_rows,nk,np,my_first,my_count,max_k
-  complex(8),allocatable :: send(:),recv(:),work(:)
+  public :: s_hsex_fft,pair_fft_init,pair_forward,pair_backward
+  type :: s_hsex_fft
+    private
+    type(collinear_fft_plans) :: plans
+    integer,allocatable :: starts(:),counts(:),slots(:)
+    integer :: rows=0,total_rows=0,nk=0,np=0,my_first=0,my_count=0,max_k=0
+    complex(8),allocatable :: send(:),recv(:),work(:)
+  end type
+  ! The compatibility API retains the single active Hamiltonian workspace.
+  type(s_hsex_fft) :: active_fft
 contains
   subroutine hsex_fft_init(nrows,mesh,cell,k,info,first,count)
     use structures, only: s_parallel_info
-    use communication, only: comm_summation
-    use exx_collinear_fft, only: collinear_fft_create
     implicit none
+    integer,intent(in) :: nrows,mesh(3)
+    real(8),intent(in) :: cell(3,3),k(:,:)
+    type(s_parallel_info),intent(in) :: info
+    integer,intent(out) :: first,count
+    call pair_fft_init(active_fft,nrows,mesh,cell,k,info,first,count)
+  end subroutine
+
+  subroutine hsex_forward(pk,offset,comm,density)
+    implicit none
+    complex(8),intent(in) :: pk(:,:),offset(:)
+    integer,intent(in) :: comm
+    complex(8),intent(out) :: density(:,:)
+    call pair_forward(active_fft,pk,offset,comm,density)
+  end subroutine
+
+  subroutine hsex_backward(kernel,offset,comm,act)
+    implicit none
+    complex(8),intent(in) :: kernel(:,:),offset(:)
+    integer,intent(in) :: comm
+    complex(8),intent(out) :: act(:,:)
+    call pair_backward(active_fft,kernel,offset,comm,act)
+  end subroutine
+
+  subroutine pair_fft_init(state,nrows,mesh,cell,k,info,first,count)
+    use structures, only: s_parallel_info
+    use communication, only: comm_summation
+    use exx_collinear_fft, only: collinear_fft_create,collinear_fft_destroy
+    implicit none
+    type(s_hsex_fft),intent(inout) :: state
     integer,intent(in)::nrows,mesh(3)
     real(8),intent(in)::cell(3,3),k(:,:)
     type(s_parallel_info),intent(in)::info
@@ -25,118 +55,128 @@ contains
     integer::layout(2,info%isize_ko),all_layout(2,info%isize_ko),ik,loc(3),ierr
     integer,allocatable::hits(:)
     real(8)::u(3)
-    nk=size(k,2);np=info%isize_ko;total_rows=nrows
+    call collinear_fft_destroy(state%plans)
+    if(allocated(state%slots))deallocate(state%slots)
+    if(allocated(state%send))deallocate(state%send,state%recv,state%work)
+    state%nk=size(k,2);state%np=info%isize_ko;state%total_rows=nrows
     layout=0;layout(:,info%id_ko+1)=[info%ik_s,info%numk]
     call comm_summation(layout,all_layout,size(layout),info%icomm_ko)
-    starts=all_layout(1,:);counts=all_layout(2,:);max_k=maxval(counts)
-    rows=(nrows+np-1)/np;my_first=1+info%id_ko*rows;my_count=max(0,min(rows,nrows-my_first+1))
-    first=my_first;count=my_count
-    allocate(slots(nk),hits(nk),send(rows*max_k*np),recv(rows*max_k*np),work(rows*nk))
+    state%starts=all_layout(1,:);state%counts=all_layout(2,:);state%max_k=maxval(state%counts)
+    state%rows=(nrows+state%np-1)/state%np
+    state%my_first=1+info%id_ko*state%rows
+    state%my_count=max(0,min(state%rows,nrows-state%my_first+1))
+    first=state%my_first;count=state%my_count
+    allocate(state%slots(state%nk),hits(state%nk),state%send(state%rows*state%max_k*state%np), &
+      state%recv(state%rows*state%max_k*state%np),state%work(state%rows*state%nk))
     hits=0
-    do ik=1,nk
+    do ik=1,state%nk
       u=matmul(transpose(cell),k(:,ik)-k(:,1))*mesh/(2*acos(-1d0))
       if(maxval(abs(u-nint(u)))>1d-8)error stop 'HSEX FFT requires uniform k mesh'
       loc=modulo(nint(u),mesh)
-      slots(ik)=1+loc(1)+mesh(1)*(loc(2)+mesh(2)*loc(3))
-      hits(slots(ik))=hits(slots(ik))+1
+      state%slots(ik)=1+loc(1)+mesh(1)*(loc(2)+mesh(2)*loc(3))
+      hits(state%slots(ik))=hits(state%slots(ik))+1
     enddo
     if(any(hits/=1))error stop 'incomplete HSEX k FFT mesh'
-    call collinear_fft_create(plans,mesh,nk,rows,my_count,.true.,work,ierr)
+    call collinear_fft_create(state%plans,mesh,state%nk,state%rows,state%my_count,.true.,state%work,ierr)
     if(ierr/=0)error stop 'HSEX k FFT plan failed'
   end subroutine
 
-  subroutine exchange_tiles(comm)
+  subroutine workspace_exchange(state,comm)
 #ifdef USE_MPI
     use communication, only: comm_alltoall
 #endif
     implicit none
+    type(s_hsex_fft),intent(inout) :: state
     integer,intent(in)::comm
-    if(np==1)then
-      recv=send
+    if(state%np==1)then
+      state%recv=state%send
     else
 #ifdef USE_MPI
-      call comm_alltoall(send,recv,comm,rows*max_k)
+      call comm_alltoall(state%send,state%recv,comm,state%rows*state%max_k)
 #else
       error stop 'HSEX transpose requires MPI'
 #endif
     endif
   end subroutine
 
-  subroutine hsex_forward(pk,offset,comm,density)
+  subroutine pair_forward(state,pk,offset,comm,density)
     use exx_collinear_fft, only: collinear_fft_execute,FFTW_FORWARD_DIRECTION
     implicit none
+    type(s_hsex_fft),intent(inout) :: state
     complex(8),intent(in)::pk(:,:),offset(:)
     integer,intent(in)::comm
     complex(8),intent(out)::density(:,:)
     integer::p,j,l,lo,m,i,threads
     ! A tile belongs to one destination rank and local k column. Padding is
     ! initialized by its owner, without a separate serial full-buffer clear.
-    !$omp parallel do collapse(2) schedule(static) if(size(send)>=65536) private(lo,m,i)
-    do p=1,np
-      do j=1,max_k
-        lo=(p-1)*rows+1;m=min(rows,total_rows-lo+1)
-        i=rows*((p-1)*max_k+j-1)
-        send(i+1:i+rows)=0d0
-        if(m>0.and.j<=size(pk,2))send(i+1:i+m)=pk(lo:lo+m-1,j)
+    !$omp parallel do collapse(2) schedule(static) if(size(state%send)>=65536) private(lo,m,i)
+    do p=1,state%np
+      do j=1,state%max_k
+        lo=(p-1)*state%rows+1;m=min(state%rows,state%total_rows-lo+1)
+        i=state%rows*((p-1)*state%max_k+j-1)
+        state%send(i+1:i+state%rows)=0d0
+        if(m>0.and.j<=size(pk,2))state%send(i+1:i+m)=pk(lo:lo+m-1,j)
       enddo
     enddo
     !$omp end parallel do
-    call exchange_tiles(comm)
+    call workspace_exchange(state,comm)
     ! Each row owns a contiguous k FFT. Walk k inside the row rather than
     ! striding between FFTs for every received k column.
-    !$omp parallel do schedule(static) if(size(work)>=65536) private(p,j,i)
-    do l=1,my_count
-      do p=1,np
-        do j=1,counts(p)
-          i=rows*((p-1)*max_k+j-1)
-          work(slots(starts(p)+j-1)+(l-1)*nk)=recv(i+l)
+    !$omp parallel do schedule(static) if(size(state%work)>=65536) private(p,j,i)
+    do l=1,state%my_count
+      do p=1,state%np
+        do j=1,state%counts(p)
+          i=state%rows*((p-1)*state%max_k+j-1)
+          state%work(state%slots(state%starts(p)+j-1)+(l-1)*state%nk)=state%recv(i+l)
         enddo
       enddo
     enddo
     !$omp end parallel do
-    call collinear_fft_execute(plans,work,FFTW_FORWARD_DIRECTION,threads)
-    !$omp parallel do schedule(static) if(size(work)>=65536)
-    do l=1,my_count
-      density(l,:)=work((l-1)*nk+1:l*nk)*conjg(offset)/nk
+    call collinear_fft_execute(state%plans,state%work,FFTW_FORWARD_DIRECTION,threads)
+    !$omp parallel do schedule(static) if(size(state%work)>=65536)
+    do l=1,state%my_count
+      density(l,:)=state%work((l-1)*state%nk+1:l*state%nk)*conjg(offset)/state%nk
     enddo
     !$omp end parallel do
   end subroutine
 
-  subroutine hsex_backward(kernel,offset,comm,act)
+  subroutine pair_backward(state,kernel,offset,comm,act)
     use exx_collinear_fft, only: collinear_fft_execute,FFTW_BACKWARD_DIRECTION
     implicit none
+    type(s_hsex_fft),intent(inout) :: state
     complex(8),intent(in)::kernel(:,:),offset(:)
     integer,intent(in)::comm
     complex(8),intent(out)::act(:,:)
     integer::p,j,l,lo,m,i,threads
-    !$omp parallel do schedule(static) if(size(work)>=65536)
-    do l=1,my_count
-      work((l-1)*nk+1:l*nk)=kernel(l,:)*offset
+    !$omp parallel do schedule(static) if(size(state%work)>=65536)
+    do l=1,state%my_count
+      state%work((l-1)*state%nk+1:l*state%nk)=kernel(l,:)*offset
     enddo
     !$omp end parallel do
-    call collinear_fft_execute(plans,work,FFTW_BACKWARD_DIRECTION,threads)
-    !$omp parallel do collapse(2) schedule(static) if(size(send)>=65536) private(i,l)
-    do p=1,np
-      do j=1,max_k
-        i=rows*((p-1)*max_k+j-1)
-        send(i+1:i+rows)=0d0
-        if(j>counts(p))cycle
-        do l=1,my_count
-          send(i+l)=work(slots(starts(p)+j-1)+(l-1)*nk)
+    call collinear_fft_execute(state%plans,state%work,FFTW_BACKWARD_DIRECTION,threads)
+    !$omp parallel do collapse(2) schedule(static) if(size(state%send)>=65536) private(i,l)
+    do p=1,state%np
+      do j=1,state%max_k
+        i=state%rows*((p-1)*state%max_k+j-1)
+        state%send(i+1:i+state%rows)=0d0
+        if(j>state%counts(p))cycle
+        do l=1,state%my_count
+          state%send(i+l)=state%work(state%slots(state%starts(p)+j-1)+(l-1)*state%nk)
         enddo
       enddo
     enddo
     !$omp end parallel do
-    call exchange_tiles(comm)
-    !$omp parallel do collapse(2) schedule(static) if(size(recv)>=65536) private(lo,m,i)
-    do p=1,np
+    call workspace_exchange(state,comm)
+    !$omp parallel do collapse(2) schedule(static) if(size(state%recv)>=65536) private(lo,m,i)
+    do p=1,state%np
       do j=1,size(act,2)
-        lo=(p-1)*rows+1;m=min(rows,total_rows-lo+1)
+        lo=(p-1)*state%rows+1;m=min(state%rows,state%total_rows-lo+1)
         if(m<=0)cycle
-        i=rows*((p-1)*max_k+j-1)
-        act(lo:lo+m-1,j)=recv(i+1:i+m)
+        i=state%rows*((p-1)*state%max_k+j-1)
+        act(lo:lo+m-1,j)=state%recv(i+1:i+m)
       enddo
     enddo
     !$omp end parallel do
   end subroutine
+
 end module

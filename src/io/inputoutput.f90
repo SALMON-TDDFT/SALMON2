@@ -289,7 +289,7 @@ contains
 
     namelist/functional/ &
       & hsex_screen_step,hsex_screen_interval,hsex_screen_energy,hsex_gauge_diagnostic_interval,hsex_probe_w, &
-      & yn_hsex_update_w,yn_hsex_prepare_w,yn_hsex_cohsex,hsex_sex_mode, &
+      & yn_hsex_update_w,yn_hsex_prepare_w,yn_hsex_cohsex,hsex_sex_mode,hsex_rt_pair_columns, &
       & hsex_frozen_rank,hsex_frozen_qpoint,hsex_frozen_tol,yn_hsex_frozen_reference,yn_hsex_frozen_optical,hsex_frozen_gamma, &
       & hsex_frozen_trace,hsex_frozen_trace_mib,hsex_frozen_parallel,hsex_frozen_precondition,hsex_frozen_method, &
       & hsex_frozen_nproc_q,hsex_frozen_closure, &
@@ -778,6 +778,7 @@ contains
     yn_hsex_update_w='n'
     yn_hsex_cohsex='n'
     hsex_sex_mode='box'
+    hsex_rt_pair_columns=0
     yn_hsex_prepare_w='n'
     hsex_w_boxes=6
     hsex_w_qgrid=0
@@ -1442,6 +1443,7 @@ contains
     call comm_bcast(cname        ,nproc_group_global)
     call comm_bcast(yn_hsex_cohsex,nproc_group_global)
     call comm_bcast(hsex_sex_mode,nproc_group_global)
+    call comm_bcast(hsex_rt_pair_columns,nproc_group_global)
     call comm_bcast(yn_hsex_update_w,nproc_group_global)
     call comm_bcast(yn_hsex_prepare_w,nproc_group_global)
     call comm_bcast(hsex_w_boxes,nproc_group_global)
@@ -2662,6 +2664,7 @@ contains
       write(fh_variables_log, *) "# hsex_w_boxes=",hsex_w_boxes
       write(fh_variables_log, *) "# yn_hsex_cohsex=",yn_hsex_cohsex
       write(fh_variables_log, *) "# hsex_sex_mode=",trim(hsex_sex_mode)
+      write(fh_variables_log, *) "# hsex_rt_pair_columns=",hsex_rt_pair_columns
       write(fh_variables_log, *) "# yn_hsex_update_w=",yn_hsex_update_w
       write(fh_variables_log, *) "# hsex_w_qgrid=",hsex_w_qgrid
       write(fh_variables_log, *) "# hsex_w_cutoff=",hsex_w_cutoff
@@ -3440,6 +3443,20 @@ contains
     call string_lowercase(xc_key)
     call yn_argument_check(yn_out_kli_hamiltonian)
     call yn_argument_check(yn_hsex_cohsex)
+    if(hsex_rt_pair_columns<0)error stop 'hsex_rt_pair_columns must be nonnegative'
+    if(hsex_rt_pair_columns>0)then
+      if(kli_mode/='hsex'.or.hsex_sex_mode/='box'.or.yn_hsex_cohsex/='n'.or.yn_hsex_update_w/='n') &
+        error stop 'Streamed HSEX currently requires frozen W and exact box action'
+      if(theory/='tddft_response'.and.theory/='tddft_pulse')error stop 'Streamed HSEX requires RT'
+      if(checkpoint_interval>0.or.yn_self_checkpoint/='n'.or.yn_restart/='n'.or.time_shutdown>0d0.or. &
+        write_rt_wfn_k=='y') &
+        error stop 'Streamed HSEX prototype requires checkpoint_interval=0 and no restart'
+      if(projection_option/='no'.or.yn_out_current_decomposed/='n'.or.yn_out_intraband_current/='n') &
+        error stop 'Streamed HSEX projection/current decomposition not yet supported'
+#ifdef USE_OPENACC
+      error stop 'Streamed HSEX is currently a host-only path'
+#endif
+    endif
     if(hsex_sex_mode/='box'.and.hsex_sex_mode/='ace')error stop 'hsex_sex_mode must be box or ace'
     if(hsex_sex_mode=='ace')then
       if(kli_mode/='hsex'.or.spin/='unpolarized'.or.(theory/='tddft_pulse'.and.theory/='tddft_response')) &

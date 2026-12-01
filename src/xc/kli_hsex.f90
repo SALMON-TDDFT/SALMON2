@@ -3,6 +3,7 @@
 ! Only the exchange action is projected. SALMON propagates full grid orbitals.
 module kli_hsex
   use hsex_frozen_full, only: s_frozen_window_cache
+  use hsex_streamed, only: s_hsex_streamed
   use hsex_peierls, only: s_peierls_images,s_peierls_table
   implicit none
   private
@@ -16,6 +17,8 @@ module kli_hsex
   ! Initialization, propagation, current evaluation and checkpoint hooks share
   ! this private state; callers access it only through the public procedures.
   type(s_frozen_window_cache) :: active_window
+  type(s_hsex_streamed) :: streamed
+  logical :: streamed_enabled=.false.
   type(s_peierls_images) :: gauge_images
   type(s_peierls_table) :: gauge_table,gauge_zero
   real(8),allocatable :: w_reference(:,:),coh_potential(:)
@@ -135,8 +138,10 @@ contains
     use hsex_peierls, only: peierls_build,peierls_prepare
     use hsex_frozen_full, only: frozen_window_reset
     use kli_scf, only: kli_check_reference
-    use salmon_global, only: num_kgrid,cval,hsex_w_scale,hsex_screening_w,yn_hsex_cohsex,hsex_sex_mode
-    use communication, only: comm_is_root
+    use salmon_global, only: num_kgrid,cval,hsex_w_scale,hsex_screening_w,yn_hsex_cohsex,hsex_sex_mode, &
+      hsex_rt_pair_columns
+    use communication, only: comm_is_root,comm_get_max
+    use hsex_streamed, only: streamed_init
     use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     implicit none
     type(s_dft_system),intent(in)::sys
@@ -151,6 +156,7 @@ contains
     integer::u,dims(9),source_dims(9),b,n(3),g,j,index3(3),l(3),ik,i,first_pair,nlocal
     integer(8) :: data_start
     character(4)::magic
+    character(256) :: stream_path
     real(8)::cell(3,3),k(3,sys%nk),ions(3,sys%nion),e
     real(8),allocatable::v(:),centre(:,:)
     call frozen_window_reset(active_window)
@@ -210,6 +216,40 @@ contains
         write(*,'(a,2es24.16)')'HSEX_LDA_GENERATING_V_RANGE ',minval(v),maxval(v)
       endif
     endif
+    streamed_enabled=hsex_rt_pair_columns>0
+    if(streamed_enabled)then
+      if(restart_state)error stop 'Streamed HSEX restart not yet supported'
+      stream_path='hsex-w.bin'
+      if(hsex_screening_w/='none')stream_path=hsex_screening_w
+      close(u)
+      do ik=1,nk
+        l=[mod(ik-1,dims(4)),mod((ik-1)/dims(4),dims(5)),(ik-1)/(dims(4)*dims(5))]
+        where(2*l>=dims(4:6))l=l-dims(4:6)
+        if(maxval(abs(translation(:,ik)-matmul(cell,real(l,8))))>1d-9)error stop 'invalid HSEX translation order'
+      enddo
+      centre=0d0
+      do g=1,ng
+        index3=[mod(g-1,n(1)),mod((g-1)/n(1),n(2)),(g-1)/(n(1)*n(2))]
+        l=index3/(n/b);j=1+l(1)+b*(l(2)+b*l(3))
+        box(g)=j;local_xyz(g,:)=matmul(cell,real(index3,8)/n)
+        centre(:,j)=centre(:,j)+local_xyz(g,:)
+      enddo
+      position=centre/(ng/na)
+      do g=1,ng
+        local_xyz(g,:)=local_xyz(g,:)-position(:,box(g))
+      enddo
+      vec_k=k
+      allocate(sigma(na,na,info%ik_s:info%ik_e),projector(ng,info%ik_s:info%ik_e),current(3),stat=i)
+      if(i/=0)call buffer_failure('Streamed HSEX operator allocation failed')
+      current=0d0;ace_enabled=.false.
+      call streamed_init(streamed,trim(stream_path),data_start,b,dims(4:6),hsex_rt_pair_columns, &
+        cell,k,translation,info,i)
+      call comm_get_max(i,info%icomm_ko)
+      if(i/=0)call buffer_failure('Streamed HSEX initialization failed')
+      if(comm_is_root(info%id_ko))write(*,'(a,i0)')'HSEX_STREAMED_PAIR_COLUMNS ',hsex_rt_pair_columns
+      call hsex_stage(sys,mg,info,orb,[0d0,0d0,0d0],3)
+      return
+    endif
     call hsex_fft_init(na*na,dims(4:6),cell,k,info,first_pair,nlocal)
     do ik=1,nk
       l=[mod(ik-1,dims(4)),mod((ik-1)/dims(4),dims(5)),(ik-1)/(dims(4)*dims(5))]
@@ -263,6 +303,58 @@ contains
     call hsex_gauge_report(info,'initial')
   end subroutine
 
+  subroutine hsex_stage_streamed(sys,mg,info,orb,ac,stage)
+    use structures, only: s_dft_system,s_rgrid,s_parallel_info,s_orbital
+    use communication, only: comm_summation,comm_get_max
+    use salmon_global, only: hsex_w_scale
+    use hsex_streamed, only: streamed_build
+    implicit none
+    type(s_dft_system),intent(in) :: sys
+    type(s_rgrid),intent(in) :: mg
+    type(s_parallel_info),intent(in) :: info
+    type(s_orbital),intent(in) :: orb
+    real(8),intent(in) :: ac(3)
+    integer,intent(in) :: stage
+    complex(8),allocatable :: projected(:,:,:),x(:,:),p(:,:),hp(:,:)
+    complex(8) :: z
+    real(8) :: kac(3),lattice(3),energy,attenuation,local(4),total(4),volume,started
+    integer :: ik,slot,g,status
+    started=hsex_clock()
+    allocate(projected(na,sys%no,info%numk),x(ng,sys%no),p(na,sys%no),hp(na,sys%no),stat=status)
+    call comm_get_max(status,info%icomm_ko)
+    if(status/=0)call buffer_failure('Streamed HSEX projection allocation failed')
+    do ik=info%ik_s,info%ik_e
+      slot=ik-info%ik_s+1;kac=vec_k(:,ik)+ac
+      do g=1,ng
+        projector(g,ik)=sqrt(sys%hvol/(ng/na))* &
+          exp(cmplx(0d0,dot_product(local_xyz(g,:)+position(:,box(g)),kac),8))
+      enddo
+      x=reshape(orb%zwf(mg%is(1):mg%ie(1),mg%is(2):mg%ie(2),mg%is(3):mg%ie(3),1,:,ik,1),[ng,sys%no])
+      call project_grid(x,projector(:,ik),p);projected(:,:,slot)=p
+    enddo
+    projector_ac=ac;have_projector=.true.
+    call streamed_build(streamed,projected,ac,stage,hsex_w_scale,info,sigma,lattice,energy,attenuation,status)
+    call comm_get_max(status,info%icomm_ko)
+    if(status/=0)call buffer_failure('Streamed HSEX pair assembly failed')
+    gauge_max_attenuation=max(gauge_max_attenuation,attenuation)
+    call hsex_tick(1,started)
+    stage_calls(stage)=stage_calls(stage)+1
+    if(stage/=2)return
+    volume=ng*sys%hvol;local(1:3)=lattice/volume;local(4)=energy
+    do ik=info%ik_s,info%ik_e
+      slot=ik-info%ik_s+1
+      call zgemm('N','N',na,sys%no,na,(1d0,0d0),sigma(:,:,ik),na,projected(:,:,slot),na,(0d0,0d0),hp,na)
+      x=reshape(orb%zwf(mg%is(1):mg%ie(1),mg%is(2):mg%ie(2),mg%is(3):mg%ie(3),1,:,ik,1),[ng,sys%no])
+      do g=1,ng
+        z=sum(conjg(x(g,:)*projector(g,ik))*hp(box(g),:))
+        local(1:3)=local(1:3)+4*aimag(z)*(local_xyz(g,:)+position(:,box(g)))/(nk*volume)
+      enddo
+    enddo
+    call comm_summation(local,total,4,info%icomm_ko)
+    current=total(1:3);exchange_energy=total(4)
+    have_endpoint=.true.;endpoint_ac=ac
+  end subroutine hsex_stage_streamed
+
   subroutine project_grid(x,f,p)
     implicit none
     complex(8),intent(in)::x(:,:),f(:)
@@ -308,6 +400,10 @@ contains
         stage_skips=stage_skips+1
         return ! endpoint stored its density and operator for the next predictor
       endif
+    endif
+    if(streamed_enabled)then
+      call hsex_stage_streamed(sys,mg,info,orb,ac,stage)
+      return
     endif
     stage_calls(stage)=stage_calls(stage)+1
     update_phase=.not.have_projector
@@ -579,6 +675,13 @@ contains
     complex(8) :: f,df(3),d2f(3,3)
     integer :: p,l,multiplicity,iteration
     integer(8) :: index
+    if(streamed_enabled)then
+      local_max(1)=gauge_max_attenuation
+      call comm_get_max(local_max,global_max,1,info%icomm_ko)
+      if(comm_is_root(info%id_ko))write(*,'(a,a,es24.16)') &
+        'HSEX_STREAMED_GAUGE max_attenuation ',trim(label),global_max(1)
+      return
+    endif
     if(.not.allocated(w))return
     local_max=0d0;local_max(4)=gauge_max_attenuation
     do l=1,nk

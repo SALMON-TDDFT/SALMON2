@@ -7,10 +7,20 @@ parser.add_argument('--build',type=Path,required=True)
 parser.add_argument('--ranks',type=int,nargs='+',default=[1,4])
 parser.add_argument('--report',type=Path)
 parser.add_argument('--cohsex',action='store_true',help='Test point-grid Delta COHSEX after changing W.')
+parser.add_argument('--streamed-columns',type=int,default=0)
+parser.add_argument('--reference-report',type=Path)
+parser.add_argument('--compare-legacy',action='store_true')
 args=parser.parse_args()
+if args.streamed_columns<0 or (args.streamed_columns and args.cohsex):
+ parser.error('streamed columns require frozen box exchange')
 build=args.build.resolve()
 work=tempfile.TemporaryDirectory(prefix='hsex-energy-current-')
 tmp=Path(work.name)
+if args.compare_legacy:
+ if not args.streamed_columns:parser.error('--compare-legacy requires --streamed-columns')
+ args.reference_report=tmp/'legacy.json'
+ subprocess.run([os.sys.executable,str(Path(__file__).resolve()),'--build',str(build),
+  '--ranks',*[str(v) for v in args.ranks],'--report',str(args.reference_report)],check=True)
 driver='''program check_current
 use mpi
 use structures, only:s_dft_system,s_rgrid,s_parallel_info,s_orbital,s_scalar
@@ -70,6 +80,28 @@ endif
 call MPI_Finalize(ierr)
 end program
 '''
+if not args.cohsex:
+ driver=driver.replace('only:num_kgrid,cval','only:num_kgrid,cval,hsex_rt_pair_columns')
+ driver=driver.replace('hsex_current,hsex_induced_energy','hsex_current,hsex_induced_energy,hsex_add')
+ driver=driver.replace('type(s_orbital)::orb','type(s_orbital)::orb,hx')
+ driver=driver.replace('complex(8)::initial(64,2,4),excited(64,2,4)',
+  'complex(8)::initial(64,2,4),excited(64,2,4),local_action(64,2,4),total_action(64,2,4)')
+ driver=driver.replace('num_kgrid=[4,1,1];cval=1d0',
+  f'num_kgrid=[4,1,1];cval=1d0;hsex_rt_pair_columns={args.streamed_columns}')
+ driver=driver.replace('a=[.13d0,.07d0,-.04d0];',"""hx=orb;hx%zwf=0d0
+ac=[.03d0,-.04d0,.02d0]
+call hsex_stage(sys,mg,info,orb,ac,0)
+ac=[.11d0,.02d0,-.09d0]
+call hsex_stage(sys,mg,info,orb,ac,1)
+call hsex_add(sys,mg,info,orb,hx)
+local_action=0d0
+local_action(:,:,info%ik_s:info%ik_e)=reshape(hx%zwf,[64,2,info%numk])
+call MPI_Allreduce(local_action,total_action,size(local_action),MPI_DOUBLE_COMPLEX,MPI_SUM,MPI_COMM_WORLD,ierr)
+if(rank==0)then
+ open(12,file='midpoint-action.bin',access='stream',form='unformatted',status='replace')
+ write(12)total_action;close(12)
+endif
+a=[.13d0,.07d0,-.04d0];""")
 if args.cohsex:
  driver=driver.replace('only:num_kgrid,cval','only:num_kgrid,cval,yn_hsex_cohsex')
  driver=driver.replace('hsex_current,hsex_induced_energy',
@@ -144,11 +176,13 @@ for item in original[1:]:
  else:link_args.append(item)
 checker=root/'tools/check_forbidden_eigensolvers.py'
 subprocess.run(['python3',str(checker),'--source-root',str(root/'src')],check=True)
-subprocess.run([original[0],'-fopenmp','-fcheck=all','-I'+str(build),'-c','driver.f90'],cwd=tmp,check=True)
+compile_flags=shlex.split(next(line.split('=',1)[1] for line in (build/'src/CMakeFiles/salmon.dir/flags.make').read_text().splitlines() if line.startswith('Fortran_INCLUDES =')))
+subprocess.run([original[0],'-fopenmp','-fcheck=all',*compile_flags,'-c','driver.f90'],cwd=tmp,check=True)
 for tree in (build,tmp):subprocess.run(['python3',str(checker),'--object-tree',str(tree)],check=True)
 subprocess.run([original[0],*link_args,str(tmp/'driver.o'),'-o',str(tmp/'test')],cwd=tmp,check=True)
 env=dict(os.environ,OMP_NUM_THREADS='12',OPENBLAS_NUM_THREADS='1',VECLIB_MAXIMUM_THREADS='1')
 records=[]
+action_records={}
 initial_w=(tmp/'hsex-w.bin').read_bytes()
 for ranks in args.ranks:
  (tmp/'hsex-w.bin').write_bytes(initial_w)
@@ -169,7 +203,22 @@ for ranks in args.ranks:
   restarted=np.fromfile(tmp/'energy-current.bin','f8')
   np.testing.assert_allclose(restarted,data,rtol=0,atol=2e-12)
   record['restart_with_different_initial_W0']='PASS'
+ if not args.cohsex:
+  action=np.fromfile(tmp/'midpoint-action.bin','c16')
+  action_records[str(ranks)]=action
+  record['midpoint_action_norm']=float(np.linalg.norm(action))
+  if args.reference_report:
+   previous=json.loads(args.reference_report.read_text())
+   ref=next(v for v in previous if v['ranks']==ranks)
+   original_action=np.load(args.reference_report.with_suffix('.npz'))[str(ranks)]
+   action_error=float(np.max(abs(action-original_action)))
+   current_error=float(np.max(abs(j-np.array(ref['J_number']))))
+   energy_error=abs(e0-ref['E_exchange'])
+   assert max(action_error,current_error,energy_error)<1e-11,(action_error,current_error,energy_error)
+   record['legacy_difference']={'midpoint_action':action_error,'current':current_error,'energy':energy_error}
  records.append(record)
 print('HSEX_EXCHANGE_ENERGY_CURRENT_PASS')
 
-if args.report:args.report.write_text(json.dumps(records,indent=2)+'\n')
+if args.report:
+ args.report.write_text(json.dumps(records,indent=2)+'\n')
+ if action_records:np.savez(args.report.with_suffix('.npz'),**action_records)

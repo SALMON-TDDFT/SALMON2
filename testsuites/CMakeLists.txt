@@ -349,6 +349,14 @@ if(USE_HSE AND NOT CMAKE_CROSSCOMPILING)
           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_exchange_energy_current.py
             --build ${CMAKE_BINARY_DIR})
         set_tests_properties(hsex_exchange_energy_current PROPERTIES LABELS "xc;hsex;integration" TIMEOUT 120 PROCESSORS 4)
+        add_test(NAME hsex_pair_workspaces
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_pair_workspaces.py
+            --build ${CMAKE_BINARY_DIR})
+        set_tests_properties(hsex_pair_workspaces PROPERTIES LABELS "xc;hsex;unit" TIMEOUT 180 PROCESSORS 8)
+        add_test(NAME hsex_streamed_energy_current
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_exchange_energy_current.py
+            --build ${CMAKE_BINARY_DIR} --streamed-columns 3 --compare-legacy)
+        set_tests_properties(hsex_streamed_energy_current PROPERTIES LABELS "xc;hsex;integration" TIMEOUT 240 PROCESSORS 4)
         add_test(NAME hsex_cohsex_energy_current
           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hsex/test_exchange_energy_current.py
             --build ${CMAKE_BINARY_DIR} --cohsex)

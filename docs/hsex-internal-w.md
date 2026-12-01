@@ -1554,3 +1554,41 @@ omits the common exchange scale, so it remains defined when that scale is zero.
 These are kernel/reference diagnostics, not fractions of absorbed energy.
 Assess energy convergence with matching pulses, time windows, and dark controls
 at increasing electronic k meshes before interpreting strong-field results.
+
+
+## Experimental bounded-memory frozen-W RT
+
+Set `hsex_rt_pair_columns` in `&functional` to a positive number to assemble
+frozen box HSEX in column tiles. Default `0` retains the existing path.
+The setting counts **columns of the box-pair matrix**, not boxes per axis.
+For example, `64` uses tiles of at most `na*64` pairs, where `na=boxes**3`.
+W is read in matching tiles from the validated HXT1/HXL1 file. The local-k
+Hermitian exchange matrix remains resident; the reference and incoming states
+are stored as occupied projected amplitudes. Density matrices, their transforms,
+and the exact reference-gauge subtraction are reconstructed one tile at a time.
+The Peierls cache uses unique regular-grid displacements, including the original
+equal-distance image average and its current derivative. No W truncation,
+precision reduction, ACE approximation or change to grid propagation is made.
+
+The main resident exchange matrix costs `16*na**2*Nk/nproc_k` bytes per rank.
+Tile FFT buffers and densities add memory proportional to `na*columns*Nk/nproc_k`.
+Increase columns to reduce read/collective overhead only when memory permits.
+Every participating rank reads its portion of every tile; repeated W reads may
+be served by the operating-system file cache, whose footprint is additional.
+This path reduces capacity requirements, and is not guaranteed to be faster.
+
+Current scope is CPU scalar unpolarized, k-only MPI, frozen W, box action,
+`tddft_response` or `tddft_pulse`, and `projection_option='no'`.
+Set `checkpoint_interval=0` (internally normalized to -1),
+`yn_self_checkpoint='n'`, `yn_restart='n'`, `time_shutdown=-1` and
+`write_rt_wfn_k='n'`. RT restart, checkpoints, W updates, Delta COHSEX, ACE,
+OpenACC, and decomposed/intraband current output are rejected.
+GS restart **reading** remains supported and is needed for ordinary RT.
+`HSEX_STREAMED_PAIR_COLUMNS` identifies the mode in the log.
+`HSEX_STREAMED_GAUGE` reports the global maximum image attenuation, but the
+legacy full pair-weight boundary diagnostic is not available in this mode.
+
+Verification includes direct Fourier sums for 1/3/8 MPI with uneven ownership,
+compact/full image phase and derivatives on skew cells, fixed-orbital energy
+current derivatives, midpoint operators with different incoming/predictor A,
+and LiF native RT comparison against the original path.

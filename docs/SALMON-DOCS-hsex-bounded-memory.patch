@@ -1,0 +1,21 @@
+diff --git a/source/hsex_bounded_memory.rst b/source/hsex_bounded_memory.rst
+new file mode 100644
+--- /dev/null
++++ b/source/hsex_bounded_memory.rst
+@@ -0,0 +1,16 @@
++Bounded-memory frozen screened exchange
++======================================
++
++``hsex_rt_pair_columns`` (integer, default 0) is an experimental ``&functional``
++input. A positive value selects column-tiled frozen box HSEX RT. It controls
++memory usage without changing the physical kernel or the grid propagation.
++The resident local-k exchange matrix remains quadratic in the number of boxes;
++additional tile memory is proportional to the specified column count. W is read
++in tiles on each assembly, so smaller values may increase I/O cost substantially.
++
++This CPU scalar k-only MPI mode supports frozen W, box exchange, and
++``projection_option='no'``. RT checkpoints/restart, W updates, Delta COHSEX, ACE,
++accelerators and decomposed-current output are not implemented for this mode.
++Use ``checkpoint_interval=0``, ``yn_self_checkpoint='n'``, ``yn_restart='n'``,
++``time_shutdown=-1`` and ``write_rt_wfn_k='n'``. Reading a GS restart is supported.
++The default 0 preserves the existing implementation.
