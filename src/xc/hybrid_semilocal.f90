@@ -4,7 +4,7 @@ module hybrid_semilocal
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   implicit none
   private
-  public :: hse_semilocal_evaluate,pbeh_semilocal_evaluate,hybrid_density_evaluate
+  public :: hse_semilocal_evaluate,pbeh_semilocal_evaluate,hybrid_density_evaluate,rsh_density_evaluate
   interface
     function xc_func_alloc() bind(C) result(p)
       import c_ptr
@@ -204,6 +204,45 @@ contains
     enddo
     ierr=0
   end subroutine hybrid_density_evaluate
+
+  ! RSH = (alpha/beta) PBE0 + (1-alpha/beta) HSE(mu), beta=0.25.
+  ! This combines energy, density derivative and gradient derivative together.
+  subroutine rsh_density_evaluate(rho,gradient,core,core_gradient,energy,potential, &
+                                  gradient_derivative,ierr,alpha,mu)
+    implicit none
+    real(c_double),intent(in) :: rho(:,:),gradient(:,:,:),core(:),core_gradient(:,:),alpha,mu
+    real(c_double),intent(out) :: energy(:),potential(:,:),gradient_derivative(:,:,:)
+    integer,intent(out) :: ierr
+    real(c_double),allocatable :: e(:),v(:,:),dg(:,:,:)
+    real(c_double) :: fraction
+    integer :: ns,n,j,axis,astat
+    ierr=1
+    if(.not.ieee_is_finite(alpha).or..not.ieee_is_finite(mu))return
+    if(alpha<0d0.or.alpha>1d0.or.mu<=0d0)return
+    call hybrid_density_evaluate(rho,gradient,core,core_gradient,energy,potential, &
+      gradient_derivative,ierr,exchange_fraction=.25d0)
+    if(ierr/=0.or.alpha==.25d0)return
+    ns=size(rho,1);n=size(core)
+    allocate(e(n),v(ns,n),dg(ns,3,n),stat=astat)
+    if(astat/=0)then
+      ierr=1;return
+    endif
+    call hybrid_density_evaluate(rho,gradient,core,core_gradient,e,v,dg,ierr,screening=mu)
+    if(ierr/=0)return
+    fraction=alpha/.25d0
+    energy=fraction*energy+(1d0-fraction)*e
+    potential=fraction*potential+(1d0-fraction)*v
+    gradient_derivative=fraction*gradient_derivative+(1d0-fraction)*dg
+    ierr=1
+    if(.not.salmon_all_finite(energy))return
+    do j=1,ns
+      if(.not.salmon_all_finite(potential(j,:)))return
+      do axis=1,3
+        if(.not.salmon_all_finite(gradient_derivative(j,axis,:)))return
+      enddo
+    enddo
+    ierr=0
+  end subroutine
 
   pure logical function finite_real_1d(values) result(finite)
     use, intrinsic :: ieee_arithmetic, only: ieee_is_finite

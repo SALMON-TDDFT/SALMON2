@@ -41,7 +41,7 @@ contains
   function physics_values(system,grid) result(values)
     use structures, only: s_dft_system
     use salmon_global, only: xc,num_kgrid,pbeh_coulomb_radius,rvv10_b,rvv10_c,rvv10_nq, &
-      alpha_mask,gamma_mask,eta_mask
+      alpha_mask,gamma_mask,eta_mask,pbe0_rsh_alpha,pbe0_rsh_mu
     use exx_functional, only: exchange_fraction,exchange_screening
     implicit none
     type(s_dft_system),intent(in) :: system
@@ -51,6 +51,7 @@ contains
     radius=pbeh_coulomb_radius
     if(radius<=0d0)radius=.5d0*minval(grid*num_kgrid*system%hgs)
     vdw=0d0
+    if(xc=='pbe0'.and.pbe0_rsh_mu>0d0)vdw=[pbe0_rsh_alpha,pbe0_rsh_mu,1d0]
     if(xc=='pbeh40_rvv10')vdw=[rvv10_b,rvv10_c,real(rvv10_nq,8)]
     values=[exchange_fraction(),exchange_screening(),radius,vdw,system%hgs, &
       reshape(system%primitive_a,[9]),reshape(system%vec_k,[3*system%nk]),system%wtk, &
@@ -109,7 +110,7 @@ contains
     type(s_dft_system),intent(in) :: system
     type(s_parallel_info),intent(in) :: info
     real(8),allocatable,intent(out) :: occupation(:,:,:)
-    real(8),allocatable :: current(:),saved(:)
+    real(8),allocatable :: current(:),saved(:),saved_occupation(:,:,:)
     integer,allocatable :: species(:),lmax(:),lloc(:),atomic_number(:)
     integer :: unit,status,ios,version,dims(5),grid(3),kgrid(3),nd
     character(64) :: saved_xc
@@ -123,7 +124,9 @@ contains
       if(status==0)then
         read(unit,iostat=status)version,dims
         if(status==0)then
-          if(version/=1.or.any(dims/=[system%nk,system%no,system%nspin,system%nion,nelem]))status=1
+          if(version/=1.or.dims(1)/=system%nk.or.dims(2)<system%no.or. &
+             int(dims(2),8)>product(int(lg%num,8)).or. &
+             any(dims(3:5)/=[system%nspin,system%nion,nelem]))status=1
         endif
         if(status==0)read(unit,iostat=status)saved_xc
         if(status==0)then
@@ -145,7 +148,21 @@ contains
             endif
           endif
         endif
-        if(status==0)read(unit,iostat=status)occupation
+        if(status==0)then
+          allocate(saved_occupation(dims(2),system%nk,system%nspin),stat=status)
+          if(status==0)read(unit,iostat=status)saved_occupation
+          if(status==0)then
+            ! GS diagonalization may include empty bands; RT propagates only the
+            ! complete occupied prefix. Verify every omitted occupation is zero.
+            if(.not.finite_occupations(saved_occupation))then
+              status=1
+            else if(any(abs(saved_occupation(system%no+1:,:,:))>1d-12))then
+              status=1
+            else
+              occupation=saved_occupation(:system%no,:,:)
+            endif
+          endif
+        endif
         if(status==0)then
           ! This route evolves a complete, doubly occupied, one-spin subspace only.
           if(system%nspin/=1.or..not.finite_occupations(occupation))then
@@ -175,7 +192,7 @@ contains
     call comm_bcast(status,info%icomm_rko)
     if(status/=0)error stop 'Conventional hybrid GS metadata missing, malformed, or mismatched'
     ! Check dimensions before the legacy reader allocates/indexes occupation and wavefunction arrays.
-    if(comm_is_root(info%id_rko))call checkpoint_payload_check(path,system,occupation,saved_real,status)
+    if(comm_is_root(info%id_rko))call checkpoint_payload_check(path,system,saved_occupation,saved_real,status)
     call comm_bcast(status,info%icomm_rko)
     if(status/=0)error stop 'Conventional hybrid GS occupation payload mismatch or invalid info.bin'
     call comm_bcast(occupation,info%icomm_rko)
@@ -202,10 +219,11 @@ contains
     close(unit,iostat=ios)
     if(ios/=0)status=ios
     if(status/=0)return
-    if(nk/=system%nk.or.no/=system%no.or.(real_orbitals.neqv.saved_real))then
+    if(nk/=system%nk.or.no/=size(occupation,1).or.(real_orbitals.neqv.saved_real))then
       status=1;return
     endif
-    allocate(payload(system%no,system%nk,system%nspin))
+    allocate(payload(size(occupation,1),system%nk,system%nspin),stat=status)
+    if(status/=0)return
     open(newunit=unit,file=trim(path)//'occupation.bin',status='old',form='unformatted',action='read',iostat=status)
     if(status/=0)return
     read(unit,iostat=status)payload

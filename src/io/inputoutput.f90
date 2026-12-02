@@ -212,8 +212,10 @@ contains
     use misc_routines, only: string_lowercase
     use exx_functional, only: is_hybrid
     use exx_k_selection, only: resolve_k_algorithm
+    use rsh_parameters, only: s_rsh_parameters,rsh_read
     implicit none
     integer :: ii
+    type(s_rsh_parameters) :: rsh
     real(8) :: norm
     ! Read-only compatibility aliases; computational modules use EXX names.
     integer :: hse_mlwf_interval,hse_mlwf_maxiter
@@ -306,6 +308,7 @@ contains
       & hsex_pdep_tol,hsex_pdep_maxiter,hsex_pdep_basis_read,hsex_pdep_basis_write, &
       & yn_out_kli_hamiltonian,yn_kli_rt_box_check,kli_mode,kli_local_tol,kli_solve_tol,kli_hartree_tol,kli_maxiter, &
       & xc, &
+      & pbe0_rsh_file,hsex_rsh_file,hsex_rsh_scalarization, &
       & cname, pbeh_coulomb_radius, rvv10_b, rvv10_c, rvv10_nq, rvv10_fft, hse_omega, yn_hse_wannier, &
       & exx_mlwf_interval, exx_mlwf_maxiter, exx_mlwf_tolerance, &
       & hse_mlwf_interval,hse_mlwf_maxiter,hse_mlwf_tolerance,exx_mlwf_radius,exx_mlwf_norm_fraction,exx_local_fft, &
@@ -771,6 +774,8 @@ contains
     ! xcname = 'PZ'
     xname = 'none'
     cname = 'none'
+    pbe0_rsh_file='';hsex_rsh_file='';hsex_rsh_scalarization='isotropic'
+    pbe0_rsh_alpha=.25d0;pbe0_rsh_mu=0d0
     pbeh_coulomb_radius=0d0
     rvv10_fft='ffte'
     rvv10_b=5.3d0;rvv10_c=.0093d0;rvv10_nq=32
@@ -1623,6 +1628,27 @@ contains
     call comm_bcast(hse_fft_layout,nproc_group_global)
     call string_lowercase(hse_fft_layout)
     call comm_bcast(hse_reference_export_directory,nproc_group_global)
+    call comm_bcast(pbe0_rsh_file,nproc_group_global)
+    call comm_bcast(hsex_rsh_file,nproc_group_global)
+    call comm_bcast(hsex_rsh_scalarization,nproc_group_global)
+    call string_lowercase(hsex_rsh_scalarization)
+    ii=0
+    if(comm_is_root(nproc_id_global).and.len_trim(pbe0_rsh_file)>0)then
+      call rsh_read(trim(pbe0_rsh_file),rsh,ii)
+      if(ii==0)then
+        pbe0_rsh_alpha=rsh%alpha;pbe0_rsh_mu=rsh%mu
+        write(*,'(2a)')'PBE0_RSH_SOURCE ',trim(rsh%source)
+        if(rsh%samples>0)then
+          write(*,'(a,3es20.10)')'PBE0_RSH alpha_LR/mu[bohr^-1]/fit_rms: ',rsh%alpha,rsh%mu,rsh%rms
+        else
+          write(*,'(a,2es20.10)')'PBE0_RSH alpha_LR/mu[bohr^-1]: ',rsh%alpha,rsh%mu
+        endif
+      endif
+    endif
+    call comm_bcast(ii,nproc_group_global)
+    if(ii/=0)error stop 'PBE0 RSH: missing or invalid W/literature parameter record'
+    call comm_bcast(pbe0_rsh_alpha,nproc_group_global)
+    call comm_bcast(pbe0_rsh_mu,nproc_group_global)
     call comm_bcast(pbeh_coulomb_radius,nproc_group_global)
     pbeh_coulomb_radius=pbeh_coulomb_radius*ulength_to_au
     call comm_bcast(rvv10_b,nproc_group_global)
@@ -2656,6 +2682,11 @@ contains
       write(fh_variables_log, '("#",4X,A,"=",A)') 'cname', trim(cname)
       if(xc=='nc_mgga23') write(fh_variables_log,*) &
         '# nc_mgga23: adiabatic gKS; PRB107165111+PRB110199902; gamma=0.8; vacuum_n<=1e-25 au'
+      write(fh_variables_log, *) '# pbe0_rsh_file=',trim(pbe0_rsh_file)
+      write(fh_variables_log, *) '# hsex_rsh_file=',trim(hsex_rsh_file)
+      write(fh_variables_log, *) '# hsex_rsh_scalarization=',hsex_rsh_scalarization
+      write(fh_variables_log, *) '# pbe0_rsh_alpha (long range)=',pbe0_rsh_alpha
+      write(fh_variables_log, *) '# pbe0_rsh_mu (bohr^-1)=',pbe0_rsh_mu
       write(fh_variables_log, *) "# pbeh_coulomb_radius (bohr; 0=auto)=",pbeh_coulomb_radius
       write(fh_variables_log, *) "# rvv10_fft=",rvv10_fft
       write(fh_variables_log, *) "# rvv10_b,c,nq=",rvv10_b,rvv10_c,rvv10_nq
@@ -3743,6 +3774,15 @@ contains
          yn_hsex_update_w/='n'.or.hsex_probe_w/='none') &
         error stop 'independent LDA W requires TB-mBJ HSEX RT without pump W replacement'
     endif
+    if(hsex_rsh_scalarization/='isotropic'.and.hsex_rsh_scalarization/='trace') &
+      error stop 'hsex_rsh_scalarization must be isotropic or trace'
+    if(len_trim(hsex_rsh_file)>0)then
+      if(xc_key/='pz'.or.kli_mode/='off'.or.theory/='dft'.or.yn_hsex_prepare_w/='y'.or. &
+         spin/='unpolarized'.or.hsex_w_solver/='sternheimer'.or.yn_hsex_head_only/='n'.or. &
+         hsex_frozen_rank/=0.or.hsex_pdep_rank/=0.or.hsex_reduced_target/=0.or.yn_hsex_reduced_reference/='n') &
+        error stop 'RSH export currently requires unpolarized PZ LDA GS and full Sternheimer W'
+      if(len_trim(pbe0_rsh_file)>0)error stop 'RSH screening and corrected GS are separate calculations'
+    endif
     if(yn_hsex_prepare_w=='y')then
       if(theory/='dft'.or..not.(kli_mode=='static'.or. &
           ((xc_key=='tbmbj'.or.xc_key=='pz').and.kli_mode=='off').or.spinor_gs_screen)) &
@@ -3837,10 +3877,12 @@ contains
          exx_mlwf_radius/=0d0.or.exx_mlwf_norm_fraction/=0d0.or. &
          yn_hse_wannier_snapshot/='n'.or. &
          (exx_factor_mode/='off'.and..not.(yn_spinorbit=='y'.and.temperature>=0d0.and. &
-          exx_factor_mode=='learned'))) &
+          exx_factor_mode=='learned').and..not.(xc=='pbe0'.and.pbe0_rsh_mu>0d0.and. &
+          yn_spinorbit=='n'.and.exx_factor_mode=='learned'.and.propagator=='hse_taylor4'))) &
         error stop 'Manual EXX k algorithm requires fixed-ion full-support CPU k-only native exchange'
-      if(yn_spinorbit=='n'.and.(product(num_kgrid)<2.or.2*nstate/=nelec)) &
-        error stop 'Manual scalar EXX k algorithm requires dense k mesh and occupied spin pairs'
+      if(yn_spinorbit=='n'.and.(product(num_kgrid)<2.or.2*nstate<nelec.or. &
+         (theory/='dft'.and.2*nstate/=nelec))) &
+        error stop 'Manual scalar EXX: dense k mesh and occupied RT prefix; empty GS states are allowed'
       if(exx_k_algorithm=='pair'.and.yn_spinorbit=='n'.and.index(yn_symmetry,'y')/=0) &
         error stop 'Manual scalar pair algorithm requires crystal symmetry off'
     endif
@@ -4246,9 +4288,9 @@ contains
           exx_kpoint_backend/='cpu'.or.(theory/='tddft_response'.and.theory/='tddft_pulse')) &
           error stop 'Learned CN requires fresh static integer native CPU dense-k HSE with full support'
       else
-        if(xc/='hse06'.or.yn_dc/='n'.or.yn_md/='n'.or. &
-           propagator/='hse_taylor4') &
-          error stop 'Factor history requires native static HSE Taylor4 or certified learned CN'
+        if((xc/='hse06'.and..not.(xc=='pbe0'.and.pbe0_rsh_mu>0d0.and.product(num_kgrid)>1)).or. &
+           yn_dc/='n'.or.yn_md/='n'.or.propagator/='hse_taylor4') &
+          error stop 'Factor history requires native static HSE/RSH Taylor4 or certified learned CN'
       endif
     endif
     if(yn_ace_shadow_diagnostic=='y'.or.yn_ace_export_factors=='y')then
@@ -4325,6 +4367,11 @@ contains
       yn_hse_wannier=='n'.and.yn_md=='n'.and.temperature<0d0.and.nproc_ob==1.and.all(nproc_rgrid==1).and. &
       all(hse_q_reduction==1).and.exx_kpoint_backend=='cpu'.and.exx_mlwf_radius==0d0.and. &
       exx_mlwf_norm_fraction==0d0.and.exx_ace_support=='occupied')
+    if(len_trim(pbe0_rsh_file)>0)then
+      if(xc/='pbe0'.or..not.global_native_k_route.or. &
+         yn_spinorbit/='n'.or.yn_md/='n'.or.yn_opt/='n') &
+        error stop 'PBE0 RSH: fixed-ion unpolarized native CPU full-k exchange required'
+    endif
     pbeh_mesh_rt=(is_global_hybrid(xc)) &
       .and.(theory=='tddft_response'.or.theory=='tddft_pulse') &
       .and.yn_dc=='n'

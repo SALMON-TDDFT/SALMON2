@@ -1364,6 +1364,8 @@ contains
 #ifdef USE_HSE
     subroutine exec_hybrid_semilocal()
       use exx_functional, only: exx_fraction=>exchange_fraction
+      use hybrid_semilocal, only: rsh_density_evaluate
+      use salmon_global, only: pbe0_rsh_mu,pbe0_rsh_alpha
       use salmon_global, only: hse_omega,xc_name=>xc,exx_pre_scf_active
       implicit none
       real(8) :: r(xc%ispin+1,nl),g(xc%ispin+1,3,nl),core(nl),zero_gradient(3,nl)
@@ -1383,6 +1385,8 @@ contains
       endif
       if(exx_pre_scf_active)then
         call hybrid_density_evaluate(r,g,core,zero_gradient,en,v,dg,status,exchange_fraction=0d0)
+      else if(pbe0_rsh_mu>0d0)then
+        call rsh_density_evaluate(r,g,core,zero_gradient,en,v,dg,status,pbe0_rsh_alpha,pbe0_rsh_mu)
       else if(xc_name=='hse06')then
         call hybrid_density_evaluate(r,g,core,zero_gradient,en,v,dg,status,screening=hse_omega)
       else

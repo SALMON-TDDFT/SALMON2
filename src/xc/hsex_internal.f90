@@ -21,7 +21,7 @@ contains
     use hamiltonian, only: hpsi
     use communication, only: comm_get_max,comm_is_root
     use salmon_global, only: num_kgrid,hsex_w_qgrid,hsex_w_cutoff,hsex_w_head_tol,hsex_w_eta_tol,temperature,yn_hsex_head_only
-    use salmon_global, only: hsex_w_solver
+    use salmon_global, only: hsex_w_solver,hsex_rsh_file,hsex_rsh_scalarization
     use hsex_screen_driver, only: screen_compute
     use hsex_frozen_adapter, only: frozen_snapshot_probe
     use salmon_global, only: hsex_frozen_rank
@@ -133,22 +133,26 @@ contains
         info%ik_s,info%ik_e,info%icomm_ko,info%id_ko,info%isize_ko,load_h,first,nlocal,result,status, &
         apply_grid,temperature,distributed_states=.true.,apply_velocity=velocity_total, &
         reduced_rank=hsex_reduced_maxrank,reduced_batch=hsex_reduced_batch,reduced_tolerance=hsex_reduced_tol, &
-        reduced_symmetry=yn_hsex_reduced_symmetry=='y',atoms=sys%Rion,species=sys%kion)
+        reduced_symmetry=yn_hsex_reduced_symmetry=='y',atoms=sys%Rion,species=sys%kion, &
+        rsh_file=hsex_rsh_file,rsh_trace=hsex_rsh_scalarization=='trace')
     else if(ncomponent==2.or.solver=='sternheimer')then
       call screen_compute(n,num_kgrid,hsex_w_qgrid,boxes,hsex_w_cutoff,sys%primitive_a, &
       sys%vec_k(:,:sys%nk),eigen(:nkeep,:),pop(:nkeep,:),screen_states,nv,eta,hsex_w_head_tol,hsex_w_eta_tol,threads, &
       info%ik_s,info%ik_e,info%icomm_ko,info%id_ko,info%isize_ko,load_h,first,nlocal,result,status, &
-      apply_grid,temperature,yn_hsex_head_only=='y',distributed_states=.true.,apply_velocity=velocity_total)
+      apply_grid,temperature,yn_hsex_head_only=='y',distributed_states=.true.,apply_velocity=velocity_total, &
+        rsh_file=hsex_rsh_file,rsh_trace=hsex_rsh_scalarization=='trace')
     else if(solver=='hybrid')then
       call screen_compute(n,num_kgrid,hsex_w_qgrid,boxes,hsex_w_cutoff,sys%primitive_a, &
       sys%vec_k(:,:sys%nk),eigen,pop,screen_states,nv,eta,hsex_w_head_tol,hsex_w_eta_tol,threads, &
       info%ik_s,info%ik_e,info%icomm_ko,info%id_ko,info%isize_ko,load_h,first,nlocal,result,status, &
-      distributed_states=.true.,apply_velocity=velocity_total,apply_optical_h=apply_grid)
+      distributed_states=.true.,apply_velocity=velocity_total,apply_optical_h=apply_grid, &
+        rsh_file=hsex_rsh_file,rsh_trace=hsex_rsh_scalarization=='trace')
     else
       call screen_compute(n,num_kgrid,hsex_w_qgrid,boxes,hsex_w_cutoff,sys%primitive_a, &
       sys%vec_k(:,:sys%nk),eigen,pop,screen_states,nv,eta,hsex_w_head_tol,hsex_w_eta_tol,threads, &
       info%ik_s,info%ik_e,info%icomm_ko,info%id_ko,info%isize_ko,load_h,first,nlocal,result,status, &
-      distributed_states=.true.,apply_velocity=velocity_total)
+      distributed_states=.true.,apply_velocity=velocity_total, &
+        rsh_file=hsex_rsh_file,rsh_trace=hsex_rsh_scalarization=='trace')
     endif
     call comm_get_max(status,info%icomm_ko)
     if(status/=0)then

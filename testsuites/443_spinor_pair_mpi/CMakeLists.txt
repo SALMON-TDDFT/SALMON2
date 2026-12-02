@@ -1,6 +1,7 @@
 add_executable(spinor_pair_probe_443
   ${PROJECT_SOURCE_DIR}/src/xc/exx_k_backend.f90
   ${PROJECT_SOURCE_DIR}/src/xc/exx_collinear_fft.f90
+  ${PROJECT_SOURCE_DIR}/src/xc/rsh_parameters.f90
   ${PROJECT_SOURCE_DIR}/src/xc/exx_k_exchange.f90
   ${PROJECT_SOURCE_DIR}/src/xc/exx_spinor.f90
   ${PROJECT_SOURCE_DIR}/samples/hse_mlwf_reference/native_spinor_pair_mpi_probe.f90)

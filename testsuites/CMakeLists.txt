@@ -306,6 +306,60 @@ if(USE_HSE AND HSE_FFTW_INCLUDE AND HSE_FFTW_LIBRARY AND LAPACK_LIBRARIES AND NO
 endif()
 
 if(USE_HSE AND NOT CMAKE_CROSSCOMPILING)
+  if(USE_MPI)
+    set(_rsh_orbit_modules "${CMAKE_BINARY_DIR}/testsuite-probes/rsh-orbits")
+    file(MAKE_DIRECTORY "${_rsh_orbit_modules}")
+    add_executable(rsh_orbits_probe
+      ${CMAKE_SOURCE_DIR}/src/misc/nvtx_wrapper.f90
+      ${CMAKE_SOURCE_DIR}/src/parallel/communication.f90
+      ${CMAKE_SOURCE_DIR}/src/xc/rsh_parameters.f90
+      ${CMAKE_SOURCE_DIR}/src/xc/exx_k_backend.f90
+      ${CMAKE_SOURCE_DIR}/src/xc/exx_collinear_fft.f90
+      ${CMAKE_SOURCE_DIR}/src/xc/exx_k_exchange.f90
+      ${CMAKE_SOURCE_DIR}/src/xc/exx_symmetry.f90
+      ${CMAKE_SOURCE_DIR}/src/xc/exx_k_orbits.f90
+      ${CMAKE_CURRENT_SOURCE_DIR}/hsex/fortran_rsh_orbits.f90)
+    set_target_properties(rsh_orbits_probe PROPERTIES Fortran_MODULE_DIRECTORY "${_rsh_orbit_modules}"
+      RUNTIME_OUTPUT_DIRECTORY "${_rsh_orbit_modules}")
+    target_include_directories(rsh_orbits_probe BEFORE PRIVATE "${_rsh_orbit_modules}" "${HSE_FFTW_INCLUDE}")
+    target_link_libraries(rsh_orbits_probe PRIVATE ${EXTERNAL_LIBS})
+    if(EXTERNAL_PROJECT_TARGETS)
+      add_dependencies(rsh_orbits_probe ${EXTERNAL_PROJECT_TARGETS})
+    endif()
+    salmon_guard_eigensolver_target(rsh_orbits_probe)
+    add_test(NAME rsh_orbits COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 2 $<TARGET_FILE:rsh_orbits_probe>)
+    set_tests_properties(rsh_orbits PROPERTIES LABELS "xc;hybrid;symmetry;mpi" TIMEOUT 90 PROCESSORS 2
+      ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1")
+  endif()
+  foreach(_rsh_case parameters literature semilocal)
+    set(_rsh_dir "${CMAKE_BINARY_DIR}/testsuite-probes/rsh-${_rsh_case}")
+    file(MAKE_DIRECTORY "${_rsh_dir}")
+    if(NOT _rsh_case STREQUAL "semilocal")
+      set(_rsh_source "${CMAKE_SOURCE_DIR}/src/xc/rsh_parameters.f90")
+    else()
+      set(_rsh_source "${CMAKE_SOURCE_DIR}/src/xc/hybrid_semilocal.f90")
+    endif()
+    add_executable(rsh_${_rsh_case}_probe ${_rsh_source}
+      "${CMAKE_CURRENT_SOURCE_DIR}/hsex/fortran_rsh_${_rsh_case}.f90")
+    set_target_properties(rsh_${_rsh_case}_probe PROPERTIES Fortran_MODULE_DIRECTORY "${_rsh_dir}"
+      RUNTIME_OUTPUT_DIRECTORY "${_rsh_dir}")
+    target_include_directories(rsh_${_rsh_case}_probe BEFORE PRIVATE "${_rsh_dir}")
+    if(_rsh_case STREQUAL "semilocal")
+      target_link_libraries(rsh_${_rsh_case}_probe PRIVATE ${EXTERNAL_LIBS})
+      if(EXTERNAL_PROJECT_TARGETS)
+        add_dependencies(rsh_${_rsh_case}_probe ${EXTERNAL_PROJECT_TARGETS})
+      endif()
+    endif()
+    if(CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
+      target_compile_options(rsh_${_rsh_case}_probe PRIVATE -fcheck=all)
+    endif()
+    salmon_guard_eigensolver_target(rsh_${_rsh_case}_probe)
+    add_test(NAME rsh_${_rsh_case} COMMAND $<TARGET_FILE:rsh_${_rsh_case}_probe>
+      "${CMAKE_SOURCE_DIR}/docs/plans/2026-12-02-skone-table-i.csv"
+      "${CMAKE_SOURCE_DIR}/samples/rsh_parameters/skone2016")
+    set_tests_properties(rsh_${_rsh_case} PROPERTIES LABELS "xc;hybrid;unit" TIMEOUT 30
+      WORKING_DIRECTORY "${_rsh_dir}" ENVIRONMENT "OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1")
+  endforeach()
   find_package(Python3 COMPONENTS Interpreter NumPy QUIET)
   if(Python3_NumPy_FOUND)
     if(CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")

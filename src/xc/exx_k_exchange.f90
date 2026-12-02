@@ -54,7 +54,9 @@ contains
   end subroutine
 
   subroutine init_rectangular(op,n,mesh,h,k,omega,block,ierr,phase_start,phase_count, &
-                             block_rows,profile,fft_layout,create_backend,coulomb_radius,cell,reciprocal,q_reduction,defer_fft)
+                             block_rows,profile,fft_layout,create_backend,coulomb_radius,cell,reciprocal, &
+                             q_reduction,defer_fft,rsh_alpha,rsh_mu)
+    use rsh_parameters, only: rsh_kernel
     implicit none
     type(exx_k_kernel),target,intent(inout) :: op
     integer,intent(in) :: n(3),mesh(3),block
@@ -68,6 +70,7 @@ contains
     real(c_double),optional,intent(in) :: coulomb_radius
     real(c_double),optional,intent(in) :: cell(3,3),reciprocal(3,3)
     integer,optional,intent(in) :: q_reduction(3)
+    real(c_double),optional,intent(in) :: rsh_alpha,rsh_mu
     integer :: ns(3),nk,ng,i,j,x,y,z,ix,iy,iz,index,idx(3),dims(3),first,nphase,chosen,axis
     integer :: reduce(3),coarse(3),residue(3),group,coarse_index
     real(c_double) :: pi,q2,q(3),scaled(3),radius,a(3,3),bvec(3,3),dual(3,3),position(3),limit
@@ -80,6 +83,12 @@ contains
     ierr=1
     if(any(n<1).or.any(mesh<1).or.block<1.or.any(h<=0).or.omega<0) return
     if(.not.salmon_all_finite(h).or..not.ieee_is_finite(omega))return
+    if(present(rsh_alpha).neqv.present(rsh_mu))return
+    if(present(rsh_mu))then
+      if(.not.ieee_is_finite(rsh_mu).or..not.ieee_is_finite(rsh_alpha))return
+      if(rsh_mu<0d0.or.rsh_alpha<0d0.or.rsh_alpha>1d0)return
+      if(rsh_mu>0d0.and.omega/=0d0)return
+    endif
     reduce=1
     if(present(q_reduction))reduce=q_reduction
     if(any(reduce<1))return
@@ -194,6 +203,15 @@ contains
         spectrum(x+1,y+1,z+1)=pi/omega**2
       else
         spectrum(x+1,y+1,z+1)=4*pi*(1-exp(-q2/(4*omega**2)))/q2
+      endif
+      if(present(rsh_mu))then
+        if(rsh_mu>0d0)then
+          spectrum(x+1,y+1,z+1)=rsh_kernel(q2,radius,rsh_alpha,rsh_mu)
+          if(.not.ieee_is_finite(real(spectrum(x+1,y+1,z+1),c_double)))goto 900
+          ! ACE requires a positive exchange metric. Never hide a cutoff-induced
+          ! negative mode by clamping it or changing the requested parameters.
+          if(real(spectrum(x+1,y+1,z+1),c_double)<0d0)goto 900
+        endif
       endif
     enddo;enddo;enddo
     plan=fftw_plan_dft_3d(ns(3),ns(2),ns(1),spectrum,spectrum,FFTW_BACKWARD,ior(FFTW_ESTIMATE,FFTW_UNALIGNED))

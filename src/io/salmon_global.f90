@@ -123,6 +123,10 @@ module salmon_global
   character(8) :: rvv10_fft
   integer :: rvv10_nq
   real(8) :: hse_omega ! Short-range screening, always in bohr^-1
+  character(512) :: pbe0_rsh_file,hsex_rsh_file
+  character(16) :: hsex_rsh_scalarization
+  ! Derived from a validated atomic-unit record, not independently tunable input.
+  real(8) :: pbe0_rsh_alpha=.25d0,pbe0_rsh_mu=0d0
   character(1) :: yn_hse_wannier
   character(1) :: yn_hsex_update_w,yn_hsex_prepare_w,yn_hsex_cohsex
   character(8) :: hsex_sex_mode='box'

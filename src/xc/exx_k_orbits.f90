@@ -51,7 +51,7 @@ contains
     complex(c_double_complex),pointer :: sb(:,:,:,:),rb(:,:,:,:),fs(:,:,:),fr(:,:,:),kw(:,:,:)
     complex(c_double_complex),allocatable :: density(:,:),t(:,:,:),row(:,:),contracted(:,:),gauge(:,:),phase(:,:)
     complex(c_double_complex),parameter :: one=(1d0,0d0),zero=(0d0,0d0)
-    real(c_double) :: pi,scaled(3),v(3),length(3),angle,k0(3)
+    real(c_double) :: pi,scaled(3),v(3),angle,k0(3)
     ierr=1;action=zero
     ng=op%ng;nk=op%nk;b=op%block;np=size(starts);nsym=map%nsym
     nlocal=counts(rank+1);nt=size(target,2);nrep=size(target,3);ns=op%n*op%mesh
@@ -62,7 +62,7 @@ contains
     call comm_summation(local_error,total_error,comm)
     if(total_error/=0)return
     allocate(forward(ng,nsym),wrap(3,ng,nsym),first(ng),owner(ng),operation(ng),gauge(ng,nsym))
-    length=map%n*map%h;pi=acos(-1d0);k0=map%full_k(:,1)
+    pi=acos(-1d0);k0=map%full_k(:,1)
     do s=1,nsym
       do g=1,ng
         v=matmul(map%rotation(:,:,s),real(op%point(:,g),c_double)/op%n)+map%translation(:,s)
@@ -71,7 +71,7 @@ contains
       enddo
       do g=1,ng
         source_g=map%grid(g,s)
-        angle=sum(k0*map%h*real(op%point(:,source_g)-op%point(:,g),c_double))
+        angle=dot_product(k0,matmul(map%cell,real(op%point(:,source_g)-op%point(:,g),c_double)/op%n))
         gauge(g,s)=exp(cmplx(0d0,angle,c_double))
       enddo
     enddo
@@ -90,13 +90,13 @@ contains
     allocate(kperm(nk,nsym),lookup(nk))
     lookup=0
     do i=1,nk
-      scaled=(map%full_k(:,i)-k0)*length*op%mesh/(2*pi)
+      scaled=matmul(transpose(map%cell),map%full_k(:,i)-k0)*op%mesh/(2*pi)
       idx=modulo(nint(scaled),op%mesh)
       j=1+idx(1)+op%mesh(1)*(idx(2)+op%mesh(2)*idx(3));lookup(j)=i
     enddo
     do s=1,nsym;do i=1,nk
-      v=matmul(transpose(map%rotation(:,:,s)),map%full_k(:,i))
-      scaled=(v-k0)*length*op%mesh/(2*pi)
+      v=matmul(transpose(map%cart_rotation(:,:,s)),map%full_k(:,i))
+      scaled=matmul(transpose(map%cell),v-k0)*op%mesh/(2*pi)
       if(maxval(abs(scaled-anint(scaled)))>1d-8)return
       idx=modulo(nint(scaled),op%mesh)
       j=1+idx(1)+op%mesh(1)*(idx(2)+op%mesh(2)*idx(3));kperm(i,s)=lookup(j)
@@ -131,7 +131,7 @@ contains
       do i=1,nt;t(:,i,j)=target(:,i,j)*op%phase(:,local_k);enddo
       do i=1,27
         delta=[mod(i-1,3)-1,mod((i-1)/3,3)-1,(i-1)/9-1]
-        angle=sum(map%full_k(:,global_k)*length*delta)
+        angle=dot_product(map%full_k(:,global_k),matmul(map%cell,real(delta,c_double)))
         phase(i,j)=exp(cmplx(0d0,angle,c_double))
       enddo
     enddo

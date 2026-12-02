@@ -35,7 +35,8 @@ module exx_native
   use salmon_global, only: xc,yn_periodic,yn_spinorbit,yn_jm,yn_dc,yn_md,yn_predictor_corrector, &
     yn_symmetrized_stencil,propagator,num_kgrid,hse_omega, &
     exx_surrogate_mode,exx_surrogate_capacity,exx_surrogate_rank_max,exx_surrogate_rank_rtol, &
-    pbeh_coulomb_radius,theory,yn_conventional_from_dcdft,num_rgrid,temperature,nstate,nelec, &
+    pbe0_rsh_alpha,pbe0_rsh_mu,pbeh_coulomb_radius,theory, &
+    yn_conventional_from_dcdft,num_rgrid,temperature,nstate,nelec, &
     yn_hse_wannier,exx_mlwf_interval,exx_mlwf_maxiter,exx_mlwf_tolerance,exx_mlwf_radius,exx_mlwf_norm_fraction,exx_local_fft, &
     exx_factor_exact_interval,exx_factor_warmup_steps,exx_factor_n_teach, &
     exx_factor_mode,yn_exx_fft_orbits,yn_ace_shadow_diagnostic,yn_ace_export_factors, &
@@ -299,8 +300,8 @@ contains
         if(exx_factor_mode/='strict'.and.exx_factor_mode/='learned')error stop 'Invalid factor history mode'
         factor_learned=exx_factor_mode=='learned'
 
-        if(xc/='hse06'.or.yn_dc/='n'.or.yn_md/='n'.or. &
-          propagator/='hse_taylor4'.or. &
+        if((xc/='hse06'.and..not.(xc=='pbe0'.and.pbe0_rsh_mu>0d0.and.product(num_kgrid)>1)).or. &
+          yn_dc/='n'.or.yn_md/='n'.or.propagator/='hse_taylor4'.or. &
           (product(num_kgrid)==1.and.hse_sr_tolerance<0d0).or. &
           (product(num_kgrid)>1.and.hse_sr_tolerance/=0d0).or. &
           exx_mlwf_radius/=0d0.or. &
@@ -309,7 +310,7 @@ contains
           exx_pair_screening/='off'.or. &
           yn_hse_wannier_snapshot=='y'.or. &
           (.not.native_integer_occupation(system).and..not.thermal_factor_supported(system,info))) &
-          error stop 'Factor history requires static full-support HSE, compatible k/SR settings and integer occupation'
+          error stop 'Factor history requires static full-support HSE/RSH and compatible k/SR/occupation settings'
         if(info%isize_o>1.and..not.distributed_metric_available(info%icomm_ro)) &
           error stop 'Orbital-distributed factor history requires ScaLAPACK'
         if(product(num_kgrid)>1)then
@@ -1072,14 +1073,16 @@ contains
           block_rows=hse_block_rows,profile=yn_hse_profile=='y',fft_layout=hse_fft_layout, &
           create_backend=create_backend,coulomb_radius=pbeh_coulomb_radius, &
           cell=system%primitive_a,reciprocal=system%primitive_b,q_reduction=hse_q_reduction, &
-          defer_fft=spinor_pair_fft_requested().or.(yn_spinorbit=='y'.and.yn_exx_fft_orbits=='y'))
+          defer_fft=spinor_pair_fft_requested().or.(yn_spinorbit=='y'.and.yn_exx_fft_orbits=='y'), &
+          rsh_alpha=pbe0_rsh_alpha,rsh_mu=pbe0_rsh_mu)
       else
         call exx_k_kernel_init(kernel,mg%num,num_kgrid,system%hgs,system%vec_k,exchange_screening(), &
           max(1,min(16,64/info%isize_k)),ierr,info%ik_s,info%numk, &
           block_rows=hse_block_rows,profile=yn_hse_profile=='y',fft_layout=hse_fft_layout, &
           create_backend=create_backend,coulomb_radius=pbeh_coulomb_radius, &
           cell=system%primitive_a,reciprocal=system%primitive_b,q_reduction=hse_q_reduction, &
-          defer_fft=spinor_pair_fft_requested().or.(yn_spinorbit=='y'.and.yn_exx_fft_orbits=='y'))
+          defer_fft=spinor_pair_fft_requested().or.(yn_spinorbit=='y'.and.yn_exx_fft_orbits=='y'), &
+          rsh_alpha=pbe0_rsh_alpha,rsh_mu=pbe0_rsh_mu)
       endif
       call comm_summation(ierr,total_error,info%icomm_rko)
       if(total_error/=0)error stop 'HSE06: kernel initialization failed'

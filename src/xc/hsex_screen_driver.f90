@@ -35,7 +35,8 @@ contains
   subroutine screen_compute(n,mesh,qmesh,boxes,cutoff,cell,k,levels,pop,states,nv,eta,head_tol,eta_tol, &
       nthreads,ik_s,ik_e,icomm,rank,nproc,load_h,first_pair,nlocal,w,status,apply_h,temperature,head_only, &
       distributed_states,apply_velocity,apply_optical_h,reduced_rank,reduced_batch,reduced_tolerance, &
-      reduced_symmetry,atoms,species)
+      reduced_symmetry,atoms,species,rsh_file,rsh_trace)
+    use rsh_parameters, only: s_rsh_parameters,rsh_fit,rsh_write
     use, intrinsic :: iso_fortran_env, only: error_unit,output_unit
     use communication, only: comm_summation,comm_bcast,comm_get_max,comm_is_root,comm_alltoallv_complex, &
       comm_thread_funneled
@@ -59,6 +60,9 @@ contains
     integer,optional,intent(in) :: reduced_rank,reduced_batch,species(:)
     real(8),optional,intent(in) :: reduced_tolerance,atoms(:,:)
     logical,optional,intent(in) :: reduced_symmetry
+    character(*),optional,intent(in) :: rsh_file
+    logical,optional,intent(in) :: rsh_trace
+    type(s_rsh_parameters) :: rsh
     logical :: compressed,compressed_symmetry
     complex(8),allocatable :: occupied_all(:,:,:),occupied_part(:,:,:)
     integer :: compressed_batch,compressed_capacity
@@ -216,6 +220,18 @@ contains
     if(matrix_free.and.ncomponent==1)project_bands=nv
     if(compressed.and.(ncomponent/=1.or.pump.or..not.insulating.or.only_head))local_error=1
     optical=insulating.and.present(apply_velocity)
+    if(present(rsh_file))then
+      if(len_trim(rsh_file)>0)then
+        if(.not.optical.or.pump.or.only_head)local_error=1
+        if(comm_is_root(rank))then
+          inquire(file=trim(rsh_file),exist=output_exists)
+          if(output_exists)then
+            write(error_unit,'(a)')'HSEX_RSH_REJECT: parameter record already exists; use a new path'
+            local_error=1
+          endif
+        endif
+      endif
+    endif
     if(only_head.and.optical)local_error=1
     if(comm_is_root(rank).and.pump.and.ncomponent==1)then
       write(*,'(a,l1,a,es12.4,a,es12.4)')'HSEX_W_POP insulating=',insulating, &
@@ -825,6 +841,32 @@ contains
       return
     endif
     call record_phase(11,clock_phase)
+    if(present(rsh_file))then
+      if(len_trim(rsh_file)>0)then
+        local_error=0
+        if(comm_is_root(rank))then
+          call rsh_fit(qheads,heads,macro,rsh,local_error,rsh_trace)
+          if(local_error==0)call rsh_write(trim(rsh_file),rsh,'pz',cell,mesh,qmesh,cutoff,local_error)
+          if(local_error==0)then
+            write(output_unit,'(a,l1)')'HSEX_RSH_EXPLICIT_TENSOR_TRACE ',rsh%trace
+            do a=1,3
+              write(output_unit,'(a,i2,3es24.16)')'HSEX_RSH_OPTICAL_TENSOR row ',a,macro(a,:)
+            enddo
+            write(output_unit,'(a,5es20.10,i8)')'HSEX_RSH alpha_LR/mu/rms/qmin/qmax/samples: ', &
+              rsh%alpha,rsh%mu,rsh%rms,rsh%qmin,rsh%qmax,rsh%samples
+          else
+            write(error_unit,'(a,i0)')'HSEX_RSH_REJECT fit or record status=',local_error
+            do a=1,3
+              write(error_unit,'(a,i2,3es24.16)')'HSEX_RSH_OPTICAL_TENSOR row ',a,macro(a,:)
+            enddo
+          endif
+        endif
+        call comm_bcast(local_error,icomm,0)
+        if(local_error/=0)then
+          status=95;return
+        endif
+      endif
+    endif
     w=real(values,8);status=0
     call system_clock(clock_end)
     timing=dble([clock_response-clock_start,clock_assembly-clock_response,clock_end-clock_assembly])/clock_rate

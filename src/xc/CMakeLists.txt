@@ -8,6 +8,7 @@ set(SOURCES
     builtin_r2scan.f90
     builtin_tbmbj.f90
     exx_k_selection.f90
+    rsh_parameters.f90
     exx_functional.f90
     exx_gs_metadata.f90
     nc_mgga23_kernel.f90

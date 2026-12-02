@@ -17,7 +17,8 @@ add_executable(collinear_action_omp_probe
  ${PROJECT_SOURCE_DIR}/src/parallel/communication.f90
  ${PROJECT_SOURCE_DIR}/src/xc/exx_k_backend.f90
  ${PROJECT_SOURCE_DIR}/src/xc/exx_collinear_fft.f90
- ${PROJECT_SOURCE_DIR}/src/xc/exx_k_exchange.f90
+ ${PROJECT_SOURCE_DIR}/src/xc/rsh_parameters.f90
+  ${PROJECT_SOURCE_DIR}/src/xc/exx_k_exchange.f90
  ${PROJECT_SOURCE_DIR}/src/xc/exx_symmetry.f90
  ${PROJECT_SOURCE_DIR}/src/xc/exx_k_pairs.f90
  ${PROJECT_SOURCE_DIR}/src/xc/exx_k_orbits.f90 action_probe.f90)

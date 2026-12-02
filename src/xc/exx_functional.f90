@@ -1,6 +1,7 @@
 ! Shared hybrid settings for conventional and core-partitioned exchange.
 module exx_functional
-  use salmon_global, only: xc,hse_omega,pbeh_coulomb_radius,rvv10_b,rvv10_c,rvv10_nq,exx_mlwf_radius
+  use salmon_global, only: xc,hse_omega,pbeh_coulomb_radius,rvv10_b,rvv10_c,rvv10_nq,exx_mlwf_radius, &
+    pbe0_rsh_alpha,pbe0_rsh_mu
   implicit none
   private
   public :: is_hybrid,is_global_hybrid
@@ -38,6 +39,7 @@ contains
     real(8) :: p(7)
     p=[exchange_fraction(),exchange_screening(),0d0,0d0,0d0,0d0,exx_mlwf_radius]
     if(is_global_hybrid(xc))p(3)=pbeh_coulomb_radius
+    if(xc=='pbe0'.and.pbe0_rsh_mu>0d0)p(4:6)=[pbe0_rsh_alpha,pbe0_rsh_mu,1d0]
     if(xc=='pbeh40_rvv10')p(4:6)=[rvv10_b,rvv10_c,real(rvv10_nq,8)]
   end function
   subroutine lcfo_write_functional(path,run_id,status)
