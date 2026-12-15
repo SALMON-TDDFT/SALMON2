@@ -289,6 +289,7 @@ contains
     ! into one packed matrix (4x zpseudo's) so a single GEMM returns all four.
     integer, parameter :: cur_io_block = 64
     integer,                     save :: cur_max_nproj = -1
+    integer,                     save :: cur_nps = -1
     integer,                     save :: cur_norb = 0
     integer,    allocatable,     save :: cur_nproj_atom(:), cur_l2g(:,:)
     complex(8), allocatable,     save :: cur_zekr4(:,:,:), cur_wf(:,:,:), cur_out(:,:,:)
@@ -448,6 +449,19 @@ contains
               allocate(cur_dev_g2(cur_max_nproj, cur_norb, cur_natom))
             end if
             cur_stat = cublasCreate(cur_handle)
+            cur_nps = ppg%nps
+          end if
+
+          ! ppg%nps can change when ions move.
+          if (cur_nps /= ppg%nps) then
+!$acc exit data delete(cur_zekr4,cur_wf) finalize
+            deallocate(cur_zekr4, cur_wf)
+            allocate(cur_zekr4(ppg%nps, 4*cur_max_nproj, cur_natom))
+            allocate(cur_wf   (ppg%nps, cur_io_block,    cur_natom))
+            cur_zekr4 = (0d0,0d0)
+            cur_wf    = (0d0,0d0)
+!$acc enter data copyin(cur_zekr4,cur_wf)
+            cur_nps = ppg%nps
           end if
           cur_np4 = 4*cur_max_nproj
           ! cublas must share OpenACC's stream, or the reduction reads the GEMM early.
@@ -465,6 +479,11 @@ contains
                 cur_zekr4(cur_j, cur_p +   cur_max_nproj, cur_ia) = cur_z * ppg%Rxyz(1,cur_j,cur_ia)
                 cur_zekr4(cur_j, cur_p + 2*cur_max_nproj, cur_ia) = cur_z * ppg%Rxyz(2,cur_j,cur_ia)
                 cur_zekr4(cur_j, cur_p + 3*cur_max_nproj, cur_ia) = cur_z * ppg%Rxyz(3,cur_j,cur_ia)
+              else
+                cur_zekr4(cur_j, cur_p,                   cur_ia) = (0d0,0d0)
+                cur_zekr4(cur_j, cur_p +   cur_max_nproj, cur_ia) = (0d0,0d0)
+                cur_zekr4(cur_j, cur_p + 2*cur_max_nproj, cur_ia) = (0d0,0d0)
+                cur_zekr4(cur_j, cur_p + 3*cur_max_nproj, cur_ia) = (0d0,0d0)
               end if
             end do
             end do
