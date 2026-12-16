@@ -327,6 +327,7 @@ contains
     use nvtx_wrapper
 #ifdef USE_CUDA
     use stencil_cuda, only: current_stencil_cuda
+    use nonlocal_cuda, only: current_projection_cuda
 #endif
 #if defined(USE_OPENACC) && defined(USE_GEMM)
     use cudafor
@@ -351,6 +352,9 @@ contains
     complex(8),allocatable :: uVpsibox2(:,:,:,:,:)
     complex(8),allocatable :: uVpsi(:)
     real(8) :: jx,jy,jz
+#ifdef USE_CUDA
+    real(8) :: jnl(3)
+#endif
     ! Locals for stencil_current inlined below (OpenACC, non-CUDA branch).
     integer    :: ix,iy,iz
     real(8)    :: rtmp
@@ -370,6 +374,9 @@ contains
     type(cublasHandle),          save :: cur_handle
     integer    :: cur_ia,cur_p,cur_j,cur_b,cur_natom,cur_ilma,cur_stat
     integer    :: cur_blk_s,cur_nb,cur_np4,cur_mpierr
+#ifdef USE_CUDA
+    logical    :: cur_done
+#endif
     complex(8) :: cur_z
 #endif
     call nvtxStartRange('calc_current', __LINE__)
@@ -408,6 +415,9 @@ contains
       jx = 0d0
       jy = 0d0
       jz = 0d0
+#ifdef USE_CUDA
+      jnl = 0d0
+#endif
       call timer_begin(LOG_CALC_STENCIL_CURRENT)
 #ifdef USE_CUDA
       if (current_stencil_cuda(system,mg,stencil,info,psi,BT,ispin,im,jx,jy,jz)) then
@@ -484,6 +494,12 @@ contains
           call timer_end(LOG_CURRENT_SO_NONLOCAL)
         else ! yn_spinorbit=='y'
 #if defined(USE_GEMM)
+#ifdef USE_CUDA
+          cur_done = .false.
+          if (.not. info%if_divide_rspace) cur_done = current_projection_cuda(ppg,psi,system,ispin,im, &
+              info%ik_s,info%ik_e,info%io_s,info%io_e,jnl)
+          if (.not. cur_done) then
+#endif
           cur_natom = size(ppg%mps)
           if (cur_max_nproj < 0) then
             allocate(cur_nproj_atom(cur_natom))
@@ -605,6 +621,9 @@ contains
               call calc_current_gemm_accumulate(cur_out_all, cur_norb, info%io_s)
             end if
           end do
+#ifdef USE_CUDA
+          end if
+#endif
 #else
 !$acc kernels copyin(ispin,im)
 !$acc loop gang private(ik,io,wrk3,wrk4) reduction(+:jx,jy,jz) collapse(2) independent
@@ -620,6 +639,11 @@ contains
 !$acc end kernels
 #endif
 !$acc exit data copyout(jx,jy,jz)
+#ifdef USE_CUDA
+          jx = jx + jnl(1)
+          jy = jy + jnl(2)
+          jz = jz + jnl(3)
+#endif
         end if ! yn_spinorbit=='y'
       else ! yn_jm == 'n'
         wrk3=0.d0
