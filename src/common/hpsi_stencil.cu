@@ -218,16 +218,15 @@ int tile_width(int nxi)
     return nxi <= 96 ? 32 * ((nxi + 31) / 32) : 32;
 }
 
-// Deepest lookahead that fits without spilling, else the deepest that fits; Hopper
-// tries D=6 first. Chosen once per tile width.
+// D=6 first, then 7 and 5: the first that fits without spilling, else the first that fits.
+// Chosen once per tile width.
 const Variant* choose(int tw)
 {
     static const Variant* chosen[4] = {};
     static bool decided[4] = {};
     const int slot = tw / 32;
     if (decided[slot]) return chosen[slot];
-    const bool hopper = cuda_stencil::device_attr(cudaDevAttrComputeCapabilityMajor) == 9;
-    const int order[3] = {hopper ? 6 : 7, hopper ? 7 : 6, 5};
+    const int order[3] = {6, 7, 5};
     const Variant* fallback = nullptr;
     for (int d : order)
         for (const Variant& v : kVariants) {

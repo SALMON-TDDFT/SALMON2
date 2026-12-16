@@ -26,7 +26,7 @@ namespace {
 constexpr int TP = 64;     // support points per tile
 constexpr int G = 4;       // orbital groups per tile
 constexpr int OB = 2;      // orbitals per thread per chunk
-constexpr int RCAP = 96;   // uVpsibox rows per tile
+constexpr int RCAP = 112;  // uVpsibox rows per tile
 constexpr int KMAX = 32;   // projector entries a point can hold
 constexpr int NT = TP * G, OC = G * OB;
 constexpr size_t kSmem = sizeof(double2) * (2 * OC * RCAP + KMAX * TP) + sizeof(int) * TP
@@ -101,13 +101,9 @@ __global__ void __launch_bounds__(NT) back_projection_kernel(Args a)
     int buf = 0;
     for (int io0 = 0; io0 < a.nio; io0 += OC, buf ^= 1) {
         const int oc = min(OC, a.nio - io0);
-        if (io0 + OC < a.nio) {
-            stage(io0 + OC, buf ^ 1);
-            __pipeline_wait_prior(1);
-        } else {
-            __pipeline_wait_prior(0);
-        }
-        __syncthreads();
+        __pipeline_wait_prior(0);
+        __syncthreads();                     // this chunk has landed and the last one's buffer is free
+        if (io0 + OC < a.nio) stage(io0 + OC, buf ^ 1);
         if (n > 0) {
             const double2* Ub = U + buf * OC * RCAP + g * OB * RCAP;
             double2 acc[OB], hv[OB];
@@ -135,7 +131,6 @@ __global__ void __launch_bounds__(NT) back_projection_kernel(Args a)
                 }
             }
         }
-        __syncthreads();
     }
 }
 
