@@ -22,7 +22,7 @@ module stencil_cuda
 
   interface
     integer(c_int) function hpsi_stencil(tp, hp, vp, nxi, nyi, nzi, norb, sx2, sx3, sx5, vx2, vx3, &
-                                         lap0, lapt, nabt, stream, cfg) bind(C, name="hpsi_stencil")
+                                         lap0, lapt, nabt, stream, cfg, fused, ar, ai) bind(C, name="hpsi_stencil")
       use iso_c_binding, only: c_int, c_long_long, c_double, c_double_complex
       ! Assumed-size dummies take the address without target, which would make the callers'
       ! OpenACC kernels assume aliasing.
@@ -31,6 +31,8 @@ module stencil_cuda
       real(c_double), intent(in) :: vp(*)
       integer(c_int), value :: nxi, nyi, nzi, norb
       integer(c_long_long), value :: sx2, sx3, sx5, vx2, vx3, stream
+      integer(c_int), value :: fused
+      real(c_double), value :: ar, ai
       real(c_double), value :: lap0
       real(c_double), intent(in) :: lapt(12), nabt(12)
       integer(c_int), intent(out) :: cfg(2)
@@ -62,6 +64,7 @@ contains
     use structures, only: s_scalar
     use iso_c_binding, only: c_long_long
     use openacc, only: acc_get_cuda_stream, acc_async_sync
+    use taylor_fuse
     implicit none
     integer,intent(in) :: io_s,io_e,Nspin
     integer,intent(in) :: is_array(3),ie_array(3),is(3),ie(3)
@@ -91,10 +94,13 @@ contains
       ierr = hpsi_stencil(tpsi(is(1),is(2),is(3),ispin,io_s), htpsi(is(1),is(2),is(3),ispin,io_s), &
                           V_local(ispin)%f(is(1),is(2),is(3)), &
                           ie(1)-is(1)+1, ie(2)-is(2)+1, ie(3)-is(3)+1, io_e-io_s+1, &
-                          sx2, sx3, sx5, vx2, vx3, lap0, lapt, nabt, stream, cfg)
+                          sx2, sx3, sx5, vx2, vx3, lap0, lapt, nabt, stream, cfg, &
+                          merge(1, 0, taylor_fuse_request), taylor_fuse_ar, taylor_fuse_ai)
       if (ierr /= st_ok) exit
     end do
     done = (ierr == st_ok)
+    if (done) taylor_fuse_stencil_ran = .true.
+    if (taylor_fuse_request .and. .not. done) error stop 'fused Taylor: CUDA stencil declined'
     call report('hpsi stencil', ierr, cfg, reported)
   end function hpsi_stencil_cuda
 

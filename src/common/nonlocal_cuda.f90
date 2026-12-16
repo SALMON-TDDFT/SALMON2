@@ -30,15 +30,16 @@ module nonlocal_cuda
     end function back_projection_plan
 
     integer(c_int) function back_projection(zekr, ubox, htpsi, v2j, nspin, nio, nik, nim, ub2, ub3, ub4, ub5, z3, &
-                                            lb1, lb2, lb3, s2, s3, s4, s5, s6, s7, zoff0, hoff0, stream) &
+                                            lb1, lb2, lb3, s2, s3, s4, s5, s6, s7, zoff0, hoff0, stream, fused, ar, ai) &
                                             bind(C, name="back_projection")
-      use iso_c_binding, only: c_int, c_long_long, c_double_complex
+      use iso_c_binding, only: c_int, c_long_long, c_double, c_double_complex
       ! Assumed-size dummies take the address without target, which would make the caller's
       ! OpenACC kernels assume aliasing.
       complex(c_double_complex), intent(in) :: zekr(*), ubox(*)
       complex(c_double_complex), intent(inout) :: htpsi(*)
       integer(c_int), intent(in) :: v2j(*)
-      integer(c_int), value :: nspin, nio, nik, nim, lb1, lb2, lb3
+      integer(c_int), value :: nspin, nio, nik, nim, lb1, lb2, lb3, fused
+      real(c_double), value :: ar, ai
       integer(c_long_long), value :: ub2, ub3, ub4, ub5, z3, s2, s3, s4, s5, s6, s7, zoff0, hoff0, stream
     end function back_projection
   end interface
@@ -54,6 +55,7 @@ contains
     use structures, only: s_pp_grid, s_orbital
     use iso_c_binding, only: c_long_long
     use openacc, only: acc_get_cuda_stream, acc_async_sync
+    use taylor_fuse
     implicit none
     type(s_pp_grid),intent(in) :: ppg
     integer,intent(in) :: Nspin,io_s,io_e,ik_s,ik_e,im_s,im_e
@@ -90,9 +92,12 @@ contains
                              im_e - im_s + 1, ub2, ub3, ub4, ub5, z3, &
                              lbound(htpsi%zwf, 1), lbound(htpsi%zwf, 2), lbound(htpsi%zwf, 3), &
                              s(2), s(3), s(4), s(5), s(6), s(7), (ik_s - lbound(ppg%zekr_uV, 3)) * z3, &
-                             (ik_s - lbound(htpsi%zwf, 6)) * s(6) + (im_s - lbound(htpsi%zwf, 7)) * s(7), stream)
+                             (ik_s - lbound(htpsi%zwf, 6)) * s(6) + (im_s - lbound(htpsi%zwf, 7)) * s(7), stream, &
+                             merge(1, 0, taylor_fuse_request), taylor_fuse_ar, taylor_fuse_ai)
     end if
     done = (ierr == st_ok)
+    if (done) taylor_fuse_projection_ran = .true.
+    if (taylor_fuse_request .and. .not. done) error stop 'fused Taylor: CUDA back-projection declined'
     call report(ierr, reported)
   end function back_projection_cuda
 

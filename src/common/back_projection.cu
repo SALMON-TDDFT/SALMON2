@@ -51,6 +51,12 @@ struct Args {
     long long ub2, ub3, ub4, ub5, z3, s2, s3, s4, s5, s6, s7, zoff0, hoff0;
 };
 
+__global__ void scale_kernel(double2* u, long long n, double2 al)
+{
+    const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) { const double2 v = u[i]; u[i] = make_double2(al.x * v.x - al.y * v.y, al.x * v.y + al.y * v.x); }
+}
+
 // A block owns one tile of at most TP points and RCAP rows. Thread (p, g) accumulates point p
 // for OB orbitals of each chunk of OC, adding the projector entries in their original order.
 __global__ void __launch_bounds__(NT) back_projection_kernel(Args a)
@@ -223,7 +229,8 @@ int back_projection(const void* zekr, const void* ubox, void* htpsi, const int* 
                     int nspin, int nio, int nik, int nim,
                     long long ub2, long long ub3, long long ub4, long long ub5, long long z3,
                     int lb1, int lb2, int lb3, long long s2, long long s3, long long s4, long long s5,
-                    long long s6, long long s7, long long zoff0, long long hoff0, unsigned long long stream)
+                    long long s6, long long s7, long long zoff0, long long hoff0, unsigned long long stream,
+                    int fused, double ar, double ai)
 {
     using namespace cuda_stencil;
     static int memory = -1;
@@ -236,6 +243,10 @@ int back_projection(const void* zekr, const void* ubox, void* htpsi, const int* 
            (double2*)htpsi, p.max_vi, nspin, nio, nik, lb1, lb2, lb3,
            ub2, ub3, ub4, ub5, z3, s2, s3, s4, s5, s6, s7, zoff0, hoff0};
     cudaStream_t s = (cudaStream_t)stream;
+    if (fused) {                                         // fused Taylor: ubox is scratch, scale it by al
+        const long long n = (long long)ub5 * nim;
+        scale_kernel<<<(int)((n + NT - 1) / NT), NT, 0, s>>>((double2*)ubox, n, make_double2(ar, ai));
+    }
     back_projection_kernel<<<dim3(p.ntile, nspin * nik * nim), NT, kSmem, s>>>(a);
     check(cudaGetLastError(), "back_projection", "launch");
     check(cudaStreamSynchronize(s), "back_projection", "cudaStreamSynchronize");

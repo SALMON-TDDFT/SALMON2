@@ -29,13 +29,14 @@ struct Args {
     int nxi, nyi, nzi;
     long long sx2, sx3, sx5, vx2, vx3;                  // element strides: psi y, z, orbital; V y, z
     double lap0, lx[4], mx[4], ly[4], my[4], lz[4], mz[4];
+    double2 al;                                         // fused Taylor: write psi + al*H psi
 };
 
 #define HPSI_TAP(L, M, A, B) { const double2 t0 = (A), t1 = (B); \
     v.x = (L) * (t0.x + t1.x) + v.x;  v.y = (L) * (t0.y + t1.y) + v.y; \
     u.x = (M) * (t0.x - t1.x) + u.x;  u.y = (M) * (t0.y - t1.y) + u.y; }
 
-template <int TW, int D>
+template <int TW, int D, bool F>
 __global__ void __launch_bounds__(TW * BY, 1)
 hpsi_stencil_kernel(const __grid_constant__ Args a)
 {
@@ -152,6 +153,8 @@ hpsi_stencil_kernel(const __grid_constant__ Args a)
             HPSI_TAP(a.lz[3], a.mz[3], r[((K) + 8) % 11], r[((K) + 0) % 11]); \
             h.x = h.x - 0.5 * v.x + u.y; \
             h.y = h.y - 0.5 * v.y - u.x; \
+            if (F) h = make_double2(fma(a.al.x, h.x, fma(-a.al.y, h.y, c.x)), \
+                                    fma(a.al.x, h.y, fma(a.al.y, h.x, c.y))); \
             *po = h; \
         } \
         po += sx3; ++n; \
@@ -186,14 +189,14 @@ size_t smem_bytes()
 template <int TW, int D>
 cuda_stencil::Fit fit()
 {
-    return cuda_stencil::probe(hpsi_stencil_kernel<TW, D>, smem_bytes<TW, D>());
+    return cuda_stencil::probe(hpsi_stencil_kernel<TW, D, false>, smem_bytes<TW, D>());
 }
 
-template <int TW, int D>
+template <int TW, int D, bool F>
 void run(const Args& a, int norb, cudaStream_t s)
 {
     const size_t smem = smem_bytes<TW, D>();
-    auto k = hpsi_stencil_kernel<TW, D>;
+    auto k = hpsi_stencil_kernel<TW, D, F>;
     cuda_stencil::check(cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem),
                         "hpsi_stencil", "cudaFuncSetAttribute");
     dim3 block(TW, BY), grid((a.nyi + BY - 1) / BY, (a.nxi + TW - 1) / TW, norb);
@@ -202,9 +205,9 @@ void run(const Args& a, int norb, cudaStream_t s)
     cuda_stencil::check(cudaStreamSynchronize(s), "hpsi_stencil", "cudaStreamSynchronize");
 }
 
-struct Variant { int tw, d; cuda_stencil::Fit (*fit)(); void (*run)(const Args&, int, cudaStream_t); };
+struct Variant { int tw, d; cuda_stencil::Fit (*fit)(); void (*run)(const Args&, int, cudaStream_t), (*fused)(const Args&, int, cudaStream_t); };
 
-#define HPSI_VARIANT(W, DD) {W, DD, fit<W, DD>, run<W, DD>}
+#define HPSI_VARIANT(W, DD) {W, DD, fit<W, DD>, run<W, DD, false>, run<W, DD, true>}
 const Variant kVariants[] = {
     HPSI_VARIANT(32, 7), HPSI_VARIANT(32, 6), HPSI_VARIANT(32, 5),
     HPSI_VARIANT(64, 7), HPSI_VARIANT(64, 6), HPSI_VARIANT(64, 5),
@@ -251,7 +254,7 @@ extern "C" int hpsi_stencil(const void* tpsi, void* htpsi, const void* vloc,
                             long long sx2, long long sx3, long long sx5,
                             long long vx2, long long vx3,
                             double lap0, const double* lapt, const double* nabt,
-                            unsigned long long stream, int* cfg)
+                            unsigned long long stream, int* cfg, int fused, double ar, double ai)
 {
     if (nxi < 5 || nyi < 1 || nzi < 5 || norb < 1 || norb > 65535) return cuda_stencil::kShape;
     static int device = -1, memory = -1;
@@ -271,7 +274,8 @@ extern "C" int hpsi_stencil(const void* tpsi, void* htpsi, const void* vloc,
         a.lx[i] = lapt[i]; a.ly[i] = lapt[4 + i]; a.lz[i] = lapt[8 + i];
         a.mx[i] = nabt[i]; a.my[i] = nabt[4 + i]; a.mz[i] = nabt[8 + i];
     }
-    v->run(a, norb, (cudaStream_t)stream);
+    a.al = make_double2(ar, ai);
+    (fused ? v->fused : v->run)(a, norb, (cudaStream_t)stream);
     cfg[0] = v->tw;
     cfg[1] = v->d;
     return cuda_stencil::kOk;
