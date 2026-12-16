@@ -94,6 +94,7 @@ F90_SRCS = \
 ./common/force.f90 \
 ./so/update_kvector_so.f90 \
 ./common/hamiltonian.f90 \
+./common/ion_core_sum.f90 \
 ./common/total_energy.f90 \
 ./atom/pp/prep_pp.f90 \
 ./so/conjugate_gradient_so.f90 \
