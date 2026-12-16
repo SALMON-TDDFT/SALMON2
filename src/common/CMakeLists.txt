@@ -10,6 +10,7 @@ set(SOURCES
    pack_unpack.f90
    sendrecv_grid.f90
    total_energy.f90
+   ion_core_sum.f90
    lattice.f90
    force.f90
    ieee_finite_check.f90

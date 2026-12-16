@@ -278,6 +278,7 @@ CONTAINS
 
   SUBROUTINE calc_Total_Energy_periodic(mg,ewald,system,info,pp,ppg,fg,poisson,rion_update,energy)
     use structures
+    use ion_core_sum, only: ion_core_sum_update, zion_core
     use salmon_math
     use math_constants,only : pi,zi
     use salmon_global, only: kion,aEwald, cutoff_r, yn_jm, yn_fix_func, theory
@@ -401,18 +402,15 @@ CONTAINS
 
     etmp = 0d0
     E_wrk = 0d0
+    if (yn_jm=='n') call ion_core_sum_update(mg,info,system,ppg,fg)
     E_wrk_local_1 =0d0
     E_wrk_local_2 =0d0
 #ifdef USE_OPENACC
 !$acc parallel copyin(yn_jm)
-!$acc loop collapse(2) reduction(+:E_wrk_local_1,E_wrk_local_2,etmp) private(ix,iy,iz,g,rho_i,rho_e,ia,r,Gd)
+!$acc loop collapse(2) reduction(+:E_wrk_local_1,E_wrk_local_2,etmp) private(ix,iy,iz,rho_i,rho_e)
     do iz=mg%is(3),mg%ie(3)
     do iy=mg%is(2),mg%ie(2)
     do ix=mg%is(1),mg%ie(1)
-      g(1) = fg%vec_G(1,ix,iy,iz)
-      g(2) = fg%vec_G(2,ix,iy,iz)
-      g(3) = fg%vec_G(3,ix,iy,iz)
-      
       rho_e = poisson%zrhoG_ele(ix,iy,iz)
       E_wrk_local_1 = E_wrk_local_1 + sysvol* fg%coef(ix,iy,iz) * (abs(rho_e)**2*0.5d0)     ! Hartree
       
@@ -420,11 +418,7 @@ CONTAINS
         rho_i = ppg%zrhoG_ion(ix,iy,iz)
         E_wrk_local_2 = E_wrk_local_2 + sysvol* fg%coef(ix,iy,iz) * (-rho_e*conjg(rho_i))     ! electron-ion (valence)
         
-        do ia=info%ia_s,info%ia_e
-          r = system%Rion(1:3,ia)
-          Gd = g(1)*r(1) + g(2)*r(2) + g(3)*r(3)
-          etmp = etmp + conjg(rho_e)*ppg%zVG_ion(ix,iy,iz,Kion(ia))*exp(-zI*Gd)  ! electron-ion (core)
-        end do
+        etmp = etmp + conjg(rho_e)*zion_core(ix,iy,iz)  ! electron-ion (core)
       end if
     end do
     end do
@@ -435,15 +429,11 @@ CONTAINS
 #else
 !$omp parallel do collapse(2) default(none) &
 !$omp          reduction(+:E_wrk,etmp) &
-!$omp          private(ix,iy,iz,g,rho_i,rho_e,ia,r,Gd) &
-!$omp          shared(mg,fg,aEwald,system,sysvol,kion,poisson,ppg,info,yn_jm)
+!$omp          private(ix,iy,iz,rho_i,rho_e) &
+!$omp          shared(mg,fg,sysvol,poisson,ppg,zion_core,yn_jm)
     do iz=mg%is(3),mg%ie(3)
     do iy=mg%is(2),mg%ie(2)
     do ix=mg%is(1),mg%ie(1)
-      g(1) = fg%vec_G(1,ix,iy,iz)
-      g(2) = fg%vec_G(2,ix,iy,iz)
-      g(3) = fg%vec_G(3,ix,iy,iz)
-      
       rho_e = poisson%zrhoG_ele(ix,iy,iz)
       E_wrk(1) = E_wrk(1) + sysvol* fg%coef(ix,iy,iz) * (abs(rho_e)**2*0.5d0)     ! Hartree
       
@@ -451,11 +441,7 @@ CONTAINS
         rho_i = ppg%zrhoG_ion(ix,iy,iz)
         E_wrk(2) = E_wrk(2) + sysvol* fg%coef(ix,iy,iz) * (-rho_e*conjg(rho_i))     ! electron-ion (valence)
         
-        do ia=info%ia_s,info%ia_e
-          r = system%Rion(1:3,ia)
-          Gd = g(1)*r(1) + g(2)*r(2) + g(3)*r(3)
-          etmp = etmp + conjg(rho_e)*ppg%zVG_ion(ix,iy,iz,Kion(ia))*exp(-zI*Gd)  ! electron-ion (core)
-        end do
+        etmp = etmp + conjg(rho_e)*zion_core(ix,iy,iz)  ! electron-ion (core)
       end if
     end do
     end do
