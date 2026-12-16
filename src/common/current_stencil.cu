@@ -212,9 +212,9 @@ struct Variant { int tw, d; cuda_stencil::Fit (*fit)(); int (*run)(const Args&, 
 
 #define CUR_VARIANT(W, DD) {W, DD, fit<W, DD>, run<W, DD>}
 const Variant kVariants[] = {
-    CUR_VARIANT(32, 7), CUR_VARIANT(32, 6), CUR_VARIANT(32, 5),
-    CUR_VARIANT(64, 7), CUR_VARIANT(64, 6), CUR_VARIANT(64, 5),
-    CUR_VARIANT(96, 7), CUR_VARIANT(96, 6), CUR_VARIANT(96, 5),
+    CUR_VARIANT(32, 5), CUR_VARIANT(32, 6), CUR_VARIANT(32, 7),
+    CUR_VARIANT(64, 5), CUR_VARIANT(64, 6), CUR_VARIANT(64, 7),
+    CUR_VARIANT(96, 5), CUR_VARIANT(96, 6), CUR_VARIANT(96, 7),
 };
 #undef CUR_VARIANT
 
@@ -230,7 +230,7 @@ int tile_width(int nx)
 #endif
 }
 
-// Deepest lookahead that fits without spilling, else the deepest that fits.
+// First lookahead listed that fits without spilling, else the first that fits.
 // Chosen once per tile width.
 const Variant* choose(int tw)
 {
@@ -239,7 +239,7 @@ const Variant* choose(int tw)
     const int slot = tw / 32;
     if (decided[slot]) return chosen[slot];
     const Variant* fallback = nullptr;
-    for (const Variant& v : kVariants) {             // listed deepest first
+    for (const Variant& v : kVariants) {             // listed fastest first
         if (v.tw != tw) continue;
         const cuda_stencil::Fit f = v.fit();
         if (!f.ok) continue;
