@@ -28,6 +28,11 @@ subroutine taylor(mg,system,info,stencil,srg,tspsi_in,tspsi_out,sshtpsi,   &
   use hamiltonian, only: hpsi
   use sendrecv_grid, only: s_sendrecv_grid
   use nvtx_wrapper
+#if defined(USE_CUDA) && !defined(USE_HSE)
+  use taylor_fuse
+  use salmon_global, only: yn_spinorbit, absorbing_boundary
+  use pseudo_pt_plusU_sub, only: PLUS_U_ON
+#endif
   implicit none
   type(s_rgrid),intent(in) :: mg
   type(s_dft_system),intent(in) :: system
@@ -55,6 +60,27 @@ subroutine taylor(mg,system,info,stencil,srg,tspsi_in,tspsi_out,sshtpsi,   &
   flat = .not. info%if_divide_rspace
   n = size(tspsi_out%zwf, kind=8) / size(tspsi_out%zwf, 7, kind=8)
   x0 = mg%is_array(1); y0 = mg%is_array(2); z0 = mg%is_array(3); o0 = info%io_s; k0 = info%ik_s
+#endif
+
+#if defined(USE_CUDA) && !defined(USE_HSE)
+  ! prod(1 + root(k)*zc(1) H) is the same polynomial, and each factor is one kernel pass that writes
+  ! psi + al*H psi. Only the CUDA stencil and projectors may contribute to H here.
+  if (flat .and. taylor_fuse_possible(rt%zc) .and. yn_spinorbit /= 'y' .and. .not. PLUS_U_ON &
+      .and. absorbing_boundary == 'none' .and. .not. system%xc_payload%use_tau_operator) then
+    do nn=1,n_hamil
+      call taylor_fuse_set(taylor_fuse_root(nn) * rt%zc(1))
+      if (nn == 1) then
+        call hpsi(tspsi_in,sshtpsi,info,mg,V_local,system,stencil,srg,ppg)
+      else if (mod(nn,2) == 1) then
+        call hpsi(tspsi_out,sshtpsi,info,mg,V_local,system,stencil,srg,ppg)
+      else
+        call hpsi(sshtpsi,tspsi_out,info,mg,V_local,system,stencil,srg,ppg)
+      end if
+      taylor_fuse_request = .false.
+    end do
+    call nvtxEndRange
+    return
+  end if
 #endif
 
   do nn=1,n_hamil
@@ -162,7 +188,7 @@ subroutine flat_set(n,z,a,b,y)
   complex(8),intent(in) :: z,a(n),b(n)
   complex(8),intent(out) :: y(n)
   integer(8) :: i
-!$acc parallel loop copyin(a,b) copyout(y)
+!$acc parallel loop present(a,b,y)
   do i=1,n
     y(i) = a(i) + z*b(i)
   end do
@@ -175,7 +201,7 @@ subroutine flat_axpy(n,z,b,y)
   complex(8),intent(in) :: z,b(n)
   complex(8),intent(inout) :: y(n)
   integer(8) :: i
-!$acc parallel loop copyin(b) copy(y)
+!$acc parallel loop present(b,y)
   do i=1,n
     y(i) = y(i) + z*b(i)
   end do
