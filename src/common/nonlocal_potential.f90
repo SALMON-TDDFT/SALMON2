@@ -185,7 +185,7 @@ subroutine zpseudo(tpsi,htpsi,info,nspin,ppg)
   use openacc
   use cudafor
 #ifdef USE_CUDA
-  use nonlocal_cuda, only: back_projection_cuda
+  use nonlocal_cuda, only: back_projection_cuda, forward_projection_cuda
 #endif
   use mpi, only: MPI_DOUBLE_COMPLEX, MPI_SUM, MPI_IN_PLACE
 #ifdef USE_NCCL
@@ -339,6 +339,9 @@ subroutine zpseudo(tpsi,htpsi,info,nspin,ppg)
   gemm_stat = cublasSetStream(gemm_handle, acc_get_cuda_stream(acc_async_sync))
 
   ! Phase 1: batched GEMM projection, blocked over bands to bound gemm_wf_packed's memory.
+#ifdef USE_CUDA
+  if (.not. forward_projection_cuda(ppg,tpsi,uVpsibox_acc,Nspin,io_s,io_e,ik_s,ik_e,im_s,im_e)) then
+#endif
   do im=im_s,im_e
   do ik=ik_s,ik_e
     ! Refresh per (call, k-point): zekr_uV carries the time-dependent A(t), so packing it
@@ -403,6 +406,9 @@ subroutine zpseudo(tpsi,htpsi,info,nspin,ppg)
   end do
   end do
   end do
+#ifdef USE_CUDA
+  end if
+#endif
 
   ! Phase 1.5: reduce each rank's partial uVpsi across rgrid ranks. Staged through a CUDA
   ! Fortran device buffer so CUDA-aware MPI sees a real device pointer, not managed memory.
