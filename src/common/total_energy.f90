@@ -25,7 +25,8 @@ CONTAINS
   SUBROUTINE calc_Total_Energy_isolated(system,info,lg,mg,pp,ppg,fg,poisson,rho,Vh,Vxc,rion_update,energy)
     use structures
     use math_constants,only : pi,zi
-    use salmon_global, only: kion, yn_jm, method_poisson, yn_ffte, natom, yn_fix_func, theory
+    use salmon_global, only: kion, yn_jm, method_poisson, yn_ffte, natom, yn_fix_func, theory, yn_spinorbit
+    use noncollinear_module, only: vxc_rho_noncollinear
 #ifdef USE_FFTW
     use salmon_global,only : yn_fftw
 #endif
@@ -91,6 +92,7 @@ CONTAINS
     end do
     end do
 !$omp end parallel do
+    if(yn_spinorbit=='y') Etot = 0.5d0*Etot ! both spin slots hold the same states
 
     select case(method_poisson)
     case('cg','dirichlet')
@@ -251,6 +253,7 @@ CONTAINS
         end do
       end do
     end select
+    if(yn_spinorbit=='y') sum1 = sum1 - vxc_rho_noncollinear(rho,mg)
 
     call timer_end(LOG_TE_ISOLATED_CALC)
 
@@ -280,7 +283,7 @@ CONTAINS
     use structures
     use salmon_math
     use math_constants,only : pi,zi
-    use salmon_global, only: kion,aEwald, cutoff_r, yn_jm, yn_fix_func, theory
+    use salmon_global, only: kion,aEwald, cutoff_r, yn_jm, yn_fix_func, theory, yn_spinorbit
     use communication, only: comm_summation,comm_is_root
     use timer
     use nvtx_wrapper
@@ -314,6 +317,7 @@ CONTAINS
       end do
       end do
       end do
+      if(yn_spinorbit=='y') E_tmp = 0.5d0*E_tmp ! both spin slots hold the same states
       energy%E_tot = E_tmp
       call timer_end(LOG_TE_PERIODIC_CALC)
       return
