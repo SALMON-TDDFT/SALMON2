@@ -57,6 +57,8 @@ if (USE_CUDA)
   enable_language(CUDA)
   set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -std=c++17")
   set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -c++libs -cudalib=cufft")
+  # cuTensorMapEncodeTiled, for the tensor copies in current_stencil.cu.
+  list(APPEND EXTERNAL_LIBS cuda)
   # The preset passes -DUSE_CUDA in its flags; CMake's Fortran dependency scan only sees definitions.
   add_compile_definitions(USE_CUDA)
 endif ()
