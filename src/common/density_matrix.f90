@@ -109,6 +109,9 @@ contains
 #endif
     use noncollinear_module, only: calc_dm_noncollinear, rot_dm_noncollinear
     use nvtx_wrapper
+#ifdef USE_CUDA
+    use density_cuda, only: density_sum_cuda
+#endif
     implicit none
     type(s_dft_system),intent(in) :: system
     type(s_parallel_info),intent(in) :: info
@@ -231,6 +234,9 @@ contains
         call timer_begin(LOG_DENSITY_CALC)
         tid = 0
 #ifdef USE_OPENACC
+#ifdef USE_CUDA
+        if (.not. density_sum_cuda(psi,system,info,mg,ispin,im,wrk(is(1),is(2),is(3),tid))) then
+#endif
 !$acc kernels copyin(is,ie)
         wrk(:,:,:,tid) = 0.d0
 
@@ -248,6 +254,9 @@ contains
         end do
         end do
 !$acc end kernels
+#ifdef USE_CUDA
+        end if
+#endif
 
 #else
 !$omp parallel private(ik,io,iz,iy,ix,wrk2) firstprivate(tid)
