@@ -185,8 +185,9 @@ contains
     end if
     call timer_end(LOG_CALC_FORCE_ELEC_ION)
 
+    ! Callers do not keep the halo current.
     if(info%if_divide_rspace) then
-       if(tpsi%update_zwf_overlap) call update_overlap_complex8(srg,mg,tpsi%zwf)
+       call update_overlap_complex8(srg,mg,tpsi%zwf)
     end if
 
     call timer_begin(LOG_CALC_FORCE_ELEC_ION)
