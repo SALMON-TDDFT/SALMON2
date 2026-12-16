@@ -12,6 +12,7 @@ module noncollinear_module
   public :: calc_magnetization_decomposed
   public :: calc_spin_current
   public :: simple_mixing_so
+  public :: save_vxc_noncollinear, average_vxc_noncollinear
 
   complex(8),allocatable :: den_mat(:,:,:,:,:)
   complex(8),allocatable :: vxc_mat(:,:,:,:,:)
@@ -19,6 +20,7 @@ module noncollinear_module
   complex(8),parameter :: zero=(0.0d0,0.0d0), zi=(0.0d0,1.0d0)
   real(8),allocatable :: rot_ang(:,:,:,:)
   complex(8),allocatable :: dmat_old(:,:,:,:,:) ! for mixing of GS
+  complex(8),allocatable :: vxc_mat_start(:,:,:,:,:) ! vxc_mat at the start of a predictor-corrector step
 
 contains
 
@@ -299,6 +301,25 @@ contains
     !$omp end workshare
   
   end subroutine simple_mixing_so
+
+
+  subroutine save_vxc_noncollinear
+    implicit none
+    if ( .not.allocated(vxc_mat) ) return
+    if ( allocated(vxc_mat_start) ) deallocate(vxc_mat_start)
+    allocate( vxc_mat_start, source=vxc_mat )
+  end subroutine save_vxc_noncollinear
+
+
+  ! vxc_mat at the middle of the step: the mean of the saved matrix and the present one.
+  subroutine average_vxc_noncollinear
+    implicit none
+    if ( .not.allocated(vxc_mat_start) ) return
+!$omp workshare
+    vxc_mat = 0.5d0*( vxc_mat_start + vxc_mat )
+!$omp end workshare
+    deallocate(vxc_mat_start)
+  end subroutine average_vxc_noncollinear
 
 
   subroutine calc_magnetization(system,mg,info,m)
