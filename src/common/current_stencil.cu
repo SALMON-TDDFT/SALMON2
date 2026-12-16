@@ -15,6 +15,7 @@
 //
 // Stencil part of calc_current on a periodic, undivided grid, streamed like hpsi_stencil.cu; block
 // partials are summed in a fixed order, so the result does not depend on scheduling.
+#include <cuda.h>
 #include <cuda_runtime.h>
 #include <cuda_pipeline.h>
 #include "cuda_stencil.h"
@@ -30,19 +31,35 @@ struct Args {
     int nx, ny, nz;
     long long sx2, sx3, sx5;           // element strides: y, z, orbital
     double nab[3][ND];
+    bool tma;                          // tmap describes a plane of a tile (Hopper and later)
 };
 
 struct alignas(32) Sum4 { double r, x, y, z; };
 
 __device__ __forceinline__ double im_conj_mul(double2 c, double2 s) { return c.x * s.y - c.y * s.x; }
 
+__device__ __forceinline__ unsigned smem_addr(const void* p) { return (unsigned)__cvta_generic_to_shared(p); }
+
+// Wait for the bulk copy of plane z, which landed in buffer z % NB.
+template <int NB>
+__device__ __forceinline__ void arrived(const unsigned long long* mbar, int z)
+{
+#if __CUDA_ARCH__ >= 900
+    const unsigned m = smem_addr(&mbar[z % NB]), parity = (z / NB) & 1;
+    asm volatile("{\n .reg .pred p;\n W: mbarrier.try_wait.parity.shared::cta.b64 p, [%0], %1;\n @!p bra W;\n}"
+                 :: "r"(m), "r"(parity) : "memory");
+#endif
+}
+
+// A plane of a tile whose rows and columns do not wrap is one tensor copy by one thread (TMA);
+// the other tiles are staged by cp.async from every thread.
 template <int TW, int D>
 __global__ void __launch_bounds__(TW * (BY / RY))
-current_kernel(Args a, Sum4* __restrict__ part)
+current_kernel(Args a, const __grid_constant__ CUtensorMap tmap, Sum4* __restrict__ part)
 {
     constexpr int NB = D + 1, TR = BY + ND, RW = TW + ND;
     static_assert(D >= ND + 1, "plane z+4 must be in flight before it is read");
-    extern __shared__ double2 smem[];  // [NB][TR][RW]: column c holds x = (x0 + c) mod nx
+    extern __shared__ __align__(128) double2 smem[];  // [NB][TR][RW]: column c holds x = (x0 + c) mod nx
     const int tx = threadIdx.x, ty = threadIdx.y, row0 = ty * RY;
     const int x0 = blockIdx.y * TW;
     const int y0 = blockIdx.x * BY;
@@ -58,9 +75,37 @@ current_kernel(Args a, Sum4* __restrict__ part)
     const size_t xc = (size_t)((x0 + tx) % a.nx);            // columns past nx hold wrapped neighbours
     const size_t xr = (size_t)((x0 + TW + tx) % a.nx);       // tx < 4: the 4 columns past the tile
     auto T = [&](int b, int r, int c) -> double2* { return smem + ((size_t)b * TR + r) * RW + c; };
-    // Plane z (wrapped) into buffer z % NB; always commits one group so the
-    // wait counts stay fixed.
+    __shared__ unsigned long long mbar[NB];                  // completion of each buffer's bulk copy
+    const int tid = ty * TW + tx;
+    const bool bulk = a.tma && x0 + RW <= a.nx && y0 + TR <= a.ny;
+#if __CUDA_ARCH__ >= 900
+    if (bulk) {
+        if (tid == 0) {
+            #pragma unroll
+            for (int j = 0; j < NB; ++j)
+                asm volatile("mbarrier.init.shared::cta.b64 [%0], 1;" :: "r"(smem_addr(&mbar[j])) : "memory");
+            asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
+        }
+        __syncthreads();
+    }
+#endif
+    // Plane z (wrapped) into buffer z % NB; cp.async always commits one group so
+    // the wait counts stay fixed.
     auto issue = [&](int z) {
+#if __CUDA_ARCH__ >= 900
+        if (bulk) {
+            if (tid == 0 && z < a.nz + ND) {
+                const unsigned m = smem_addr(&mbar[z % NB]), bytes = TR * RW * 16;
+                asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+                asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" :: "r"(m), "r"(bytes) : "memory");
+                asm volatile("cp.async.bulk.tensor.4d.shared::cluster.global.tile.mbarrier::complete_tx::bytes "
+                             "[%0], [%1, {%2, %3, %4, %5}], [%6];"
+                             :: "r"(smem_addr(T(z % NB, 0, 0))), "l"(&tmap), "r"(2 * x0), "r"(y0), "r"(z % a.nz),
+                                "r"((int)blockIdx.z), "r"(m) : "memory");
+            }
+            return;
+        }
+#endif
         if (z < a.nz + ND) {
             const int b = z % NB;
             const size_t zo = (size_t)(z % a.nz) * a.sx3;
@@ -79,7 +124,8 @@ current_kernel(Args a, Sum4* __restrict__ part)
     };
 
     for (int z = 0; z < D; ++z) issue(z);
-    __pipeline_wait_prior(D - ND);
+    if (bulk) { for (int z = 0; z < ND; ++z) arrived<NB>(mbar, z); }
+    else __pipeline_wait_prior(D - ND);
     __syncthreads();
     double2 r[RY][ND];                 // plane z+k in slot (z+k) % 4
     #pragma unroll
@@ -93,7 +139,8 @@ current_kernel(Args a, Sum4* __restrict__ part)
         for (int s = 0; s < ND; ++s) {
             const int z = z0 + s;
             if (z >= a.nz) break;
-            __pipeline_wait_prior(D - ND - 1);   // plane z+4 landed for this thread
+            if (bulk) arrived<NB>(mbar, z + ND);
+            else __pipeline_wait_prior(D - ND - 1);   // plane z+4 landed for this thread
             __syncthreads();                     // ... for all; plane z-1's buffer is free
             issue(z + D);
             const int bz = z % NB;
@@ -124,6 +171,15 @@ current_kernel(Args a, Sum4* __restrict__ part)
         }
     }
     __pipeline_wait_prior(0);
+#if __CUDA_ARCH__ >= 900
+    if (bulk) {                        // every issued copy has been waited for
+        __syncthreads();
+        if (tid == 0)
+            #pragma unroll
+            for (int j = 0; j < NB; ++j)
+                asm volatile("mbarrier.inval.shared::cta.b64 [%0];" :: "r"(smem_addr(&mbar[j])) : "memory");
+    }
+#endif
 
     constexpr int NW = TW * (BY / RY) / 32;
     __shared__ Sum4 wsum[NW];
@@ -134,7 +190,6 @@ current_kernel(Args a, Sum4* __restrict__ part)
         gy += __shfl_down_sync(0xffffffffu, gy, o);
         gz += __shfl_down_sync(0xffffffffu, gz, o);
     }
-    const int tid = ty * TW + tx;
     if ((tid & 31) == 0) wsum[tid >> 5] = Sum4{rho, gx, gy, gz};
     __syncthreads();
     if (tid == 0) {
@@ -194,16 +249,31 @@ cuda_stencil::Fit fit()
     return cuda_stencil::probe(current_kernel<TW, D>, smem_bytes<TW, D>());
 }
 
+// Describes a tile's plane of TW+4 columns and BY+4 rows of psi(ix,iy,iz,orbital) to TMA.
+bool plane_map(const Args& a, int norb, int tw, CUtensorMap* map)
+{
+    if (reinterpret_cast<uintptr_t>(a.psi) % 16) return false;
+    const cuuint64_t dims[4] = {(cuuint64_t)(2 * a.nx), (cuuint64_t)a.ny, (cuuint64_t)a.nz, (cuuint64_t)norb};
+    const cuuint64_t strides[3] = {(cuuint64_t)a.sx2 * 16, (cuuint64_t)a.sx3 * 16, (cuuint64_t)a.sx5 * 16};
+    const cuuint32_t box[4] = {(cuuint32_t)(2 * (tw + ND)), BY + ND, 1, 1}, step[4] = {1, 1, 1, 1};
+    return cuTensorMapEncodeTiled(map, CU_TENSOR_MAP_DATA_TYPE_FLOAT64, 4, (void*)a.psi, dims, strides, box, step,
+                                  CU_TENSOR_MAP_INTERLEAVE_NONE, CU_TENSOR_MAP_SWIZZLE_NONE,
+                                  CU_TENSOR_MAP_L2_PROMOTION_NONE, CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE) == CUDA_SUCCESS;
+}
+
 // Returns the number of block partials per orbital.
 template <int TW, int D>
-int run(const Args& a, int norb, cudaStream_t s)
+int run(const Args& in, int norb, cudaStream_t s)
 {
+    Args a = in;
     const size_t smem = smem_bytes<TW, D>();
     auto k = current_kernel<TW, D>;
     cuda_stencil::check(cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem),
                         "current_stencil", "cudaFuncSetAttribute");
     dim3 block(TW, BY / RY), grid((a.ny + BY - 1) / BY, (a.nx + TW - 1) / TW, norb);
-    k<<<grid, block, smem, s>>>(a, g_part);
+    CUtensorMap map{};
+    if (a.tma) a.tma = plane_map(a, norb, TW, &map);
+    k<<<grid, block, smem, s>>>(a, map, g_part);
     cuda_stencil::check(cudaGetLastError(), "current_stencil", "launch");
     return grid.x * grid.y;
 }
@@ -287,6 +357,14 @@ extern "C" int current_stencil(const void* psi, int nx, int ny, int nz, int norb
     a.sx2 = sx2; a.sx3 = sx3; a.sx5 = sx5;
     for (int d = 0; d < 3; ++d)
         for (int k = 0; k < ND; ++k) a.nab[d][k] = nab[k + ND * d];
+    static int major = -1;             // tensor copies need compute capability 9.0
+    if (major < 0) {
+        int dev = 0;
+        cuda_stencil::check(cudaGetDevice(&dev), "current_stencil", "cudaGetDevice");
+        cuda_stencil::check(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev),
+                            "current_stencil", "cudaDeviceGetAttribute");
+    }
+    a.tma = major >= 9;
     cudaStream_t s = (cudaStream_t)stream;
 
     size_t one = 0;
