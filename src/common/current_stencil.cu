@@ -21,7 +21,8 @@
 
 namespace {
 
-constexpr int BY = 4;                  // rows per block
+constexpr int BY = 8;                  // rows per block
+constexpr int RY = 2;                  // rows per thread, which share their y neighbours
 constexpr int ND = 4;                  // one-sided stencil reach
 
 struct Args {
@@ -36,20 +37,24 @@ struct alignas(32) Sum4 { double r, x, y, z; };
 __device__ __forceinline__ double im_conj_mul(double2 c, double2 s) { return c.x * s.y - c.y * s.x; }
 
 template <int TW, int D>
-__global__ void __launch_bounds__(TW * BY)
+__global__ void __launch_bounds__(TW * (BY / RY))
 current_kernel(Args a, Sum4* __restrict__ part)
 {
     constexpr int NB = D + 1, TR = BY + ND, RW = TW + ND;
     static_assert(D >= ND + 1, "plane z+4 must be in flight before it is read");
     extern __shared__ double2 smem[];  // [NB][TR][RW]: column c holds x = (x0 + c) mod nx
-    const int tx = threadIdx.x, ty = threadIdx.y;
+    const int tx = threadIdx.x, ty = threadIdx.y, row0 = ty * RY;
     const int x0 = blockIdx.y * TW;
     const int y0 = blockIdx.x * BY;
-    const bool own = x0 + tx < a.nx && y0 + ty < a.ny;
-    const bool halo = ty < ND;
     const double2* __restrict__ p = a.psi + (size_t)blockIdx.z * a.sx5;
-    const size_t yo = (size_t)((y0 + ty) % a.ny) * a.sx2;
-    const size_t yh = (size_t)((y0 + BY + ty) % a.ny) * a.sx2;
+    bool own[RY];
+    size_t yo[RY], yh[RY];             // own rows, and the halo rows BY further on
+#pragma unroll
+    for (int m = 0; m < RY; ++m) {
+        own[m] = x0 + tx < a.nx && y0 + row0 + m < a.ny;
+        yo[m] = (size_t)((y0 + row0 + m) % a.ny) * a.sx2;
+        yh[m] = (size_t)((y0 + BY + row0 + m) % a.ny) * a.sx2;
+    }
     const size_t xc = (size_t)((x0 + tx) % a.nx);            // columns past nx hold wrapped neighbours
     const size_t xr = (size_t)((x0 + TW + tx) % a.nx);       // tx < 4: the 4 columns past the tile
     auto T = [&](int b, int r, int c) -> double2* { return smem + ((size_t)b * TR + r) * RW + c; };
@@ -59,11 +64,15 @@ current_kernel(Args a, Sum4* __restrict__ part)
         if (z < a.nz + ND) {
             const int b = z % NB;
             const size_t zo = (size_t)(z % a.nz) * a.sx3;
-            __pipeline_memcpy_async(T(b, ty, tx), p + zo + yo + xc, 16);
-            if (tx < ND) __pipeline_memcpy_async(T(b, ty, TW + tx), p + zo + yo + xr, 16);
-            if (halo) {
-                __pipeline_memcpy_async(T(b, BY + ty, tx), p + zo + yh + xc, 16);
-                if (tx < ND) __pipeline_memcpy_async(T(b, BY + ty, TW + tx), p + zo + yh + xr, 16);
+#pragma unroll
+            for (int m = 0; m < RY; ++m) {
+                const int row = row0 + m;
+                __pipeline_memcpy_async(T(b, row, tx), p + zo + yo[m] + xc, 16);
+                if (tx < ND) __pipeline_memcpy_async(T(b, row, TW + tx), p + zo + yo[m] + xr, 16);
+                if (row < ND) {
+                    __pipeline_memcpy_async(T(b, BY + row, tx), p + zo + yh[m] + xc, 16);
+                    if (tx < ND) __pipeline_memcpy_async(T(b, BY + row, TW + tx), p + zo + yh[m] + xr, 16);
+                }
             }
         }
         __pipeline_commit();
@@ -72,9 +81,11 @@ current_kernel(Args a, Sum4* __restrict__ part)
     for (int z = 0; z < D; ++z) issue(z);
     __pipeline_wait_prior(D - ND);
     __syncthreads();
-    double2 r[ND];                     // plane z+k in slot (z+k) % 4
+    double2 r[RY][ND];                 // plane z+k in slot (z+k) % 4
     #pragma unroll
-    for (int k = 1; k < ND; ++k) r[k] = *T(k % NB, ty, tx);
+    for (int m = 0; m < RY; ++m)
+        #pragma unroll
+        for (int k = 1; k < ND; ++k) r[m][k] = *T(k % NB, row0 + m, tx);
 
     double rho = 0, gx = 0, gy = 0, gz = 0;
     for (int z0 = 0; z0 < a.nz; z0 += ND) {
@@ -86,29 +97,35 @@ current_kernel(Args a, Sum4* __restrict__ part)
             __syncthreads();                     // ... for all; plane z-1's buffer is free
             issue(z + D);
             const int bz = z % NB;
-            r[s] = *T((z + ND) % NB, ty, tx);
-            const double2 c = *T(bz, ty, tx);
-            double2 sx = make_double2(0, 0), sy = make_double2(0, 0), sz = make_double2(0, 0);
+            double2 col[RY + ND];            // this plane's column of rows, loaded once
             #pragma unroll
-            for (int k = 1; k <= ND; ++k) {
-                const double2 nx_ = *T(bz, ty, tx + k);
-                const double2 ny_ = *T(bz, ty + k, tx);
-                const double2 nz_ = r[(s + k) % ND];
-                sx.x += a.nab[0][k - 1] * nx_.x; sx.y += a.nab[0][k - 1] * nx_.y;
-                sy.x += a.nab[1][k - 1] * ny_.x; sy.y += a.nab[1][k - 1] * ny_.y;
-                sz.x += a.nab[2][k - 1] * nz_.x; sz.y += a.nab[2][k - 1] * nz_.y;
-            }
-            if (own) {
-                rho += c.x * c.x + c.y * c.y;
-                gx += im_conj_mul(c, sx);
-                gy += im_conj_mul(c, sy);
-                gz += im_conj_mul(c, sz);
+            for (int j = 0; j < RY + ND; ++j) col[j] = *T(bz, row0 + j, tx);
+            #pragma unroll
+            for (int m = 0; m < RY; ++m) {
+                r[m][s] = *T((z + ND) % NB, row0 + m, tx);
+                const double2 c = col[m];
+                double2 sx = make_double2(0, 0), sy = make_double2(0, 0), sz = make_double2(0, 0);
+                #pragma unroll
+                for (int k = 1; k <= ND; ++k) {
+                    const double2 nx_ = *T(bz, row0 + m, tx + k);
+                    const double2 ny_ = col[m + k];
+                    const double2 nz_ = r[m][(s + k) % ND];
+                    sx.x += a.nab[0][k - 1] * nx_.x; sx.y += a.nab[0][k - 1] * nx_.y;
+                    sy.x += a.nab[1][k - 1] * ny_.x; sy.y += a.nab[1][k - 1] * ny_.y;
+                    sz.x += a.nab[2][k - 1] * nz_.x; sz.y += a.nab[2][k - 1] * nz_.y;
+                }
+                if (own[m]) {
+                    rho += c.x * c.x + c.y * c.y;
+                    gx += im_conj_mul(c, sx);
+                    gy += im_conj_mul(c, sy);
+                    gz += im_conj_mul(c, sz);
+                }
             }
         }
     }
     __pipeline_wait_prior(0);
 
-    constexpr int NW = TW * BY / 32;
+    constexpr int NW = TW * (BY / RY) / 32;
     __shared__ Sum4 wsum[NW];
     #pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
@@ -185,7 +202,7 @@ int run(const Args& a, int norb, cudaStream_t s)
     auto k = current_kernel<TW, D>;
     cuda_stencil::check(cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem),
                         "current_stencil", "cudaFuncSetAttribute");
-    dim3 block(TW, BY), grid((a.ny + BY - 1) / BY, (a.nx + TW - 1) / TW, norb);
+    dim3 block(TW, BY / RY), grid((a.ny + BY - 1) / BY, (a.nx + TW - 1) / TW, norb);
     k<<<grid, block, smem, s>>>(a, g_part);
     cuda_stencil::check(cudaGetLastError(), "current_stencil", "launch");
     return grid.x * grid.y;
