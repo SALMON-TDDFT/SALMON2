@@ -21,8 +21,16 @@
 #include <algorithm>
 #include <vector>
 
+extern "C" int back_projection_atom_plan(int max_vi, int kmax, const int* v2nlma, const int* k2ilma, const int* k2j);
+extern "C" int back_projection_atom(const void* zekr, const void* ubox, void* htpsi, const int* v2j,
+                                    int nspin, int nio, int nik, int nim,
+                                    long long ub2, long long ub3, long long ub4, long long ub5, long long z2, long long z3,
+                                    int lb1, int lb2, int lb3, long long s2, long long s3, long long s4, long long s5,
+                                    long long s6, long long s7, long long zoff0, long long hoff0, unsigned long long stream);
+
 namespace {
 
+bool g_atom = false;       // the atom-owned kernel covers these tables
 constexpr int TP = 64;     // support points per tile
 constexpr int G = 4;       // orbital groups per tile
 constexpr int OB = 2;      // orbitals per thread per chunk
@@ -169,6 +177,7 @@ int back_projection_plan(int max_vi, int kmax, const int* v2nlma, const int* k2i
 {
     using namespace cuda_stencil;
     release(g_plan);
+    g_atom = back_projection_atom_plan(max_vi, kmax, v2nlma, k2ilma, k2j) == kOk;
     if (!device_ok()) return kDevice;
     if (kmax > KMAX) return kShape;
     if (kSmem > (size_t)device_attr(cudaDevAttrMaxSharedMemoryPerBlockOptin)) return kNoFit;
@@ -227,7 +236,7 @@ int back_projection_plan(int max_vi, int kmax, const int* v2nlma, const int* k2i
 // 0-based offsets of the first k-point (and band group) in zekr_uV and htpsi.
 int back_projection(const void* zekr, const void* ubox, void* htpsi, const int* v2j,
                     int nspin, int nio, int nik, int nim,
-                    long long ub2, long long ub3, long long ub4, long long ub5, long long z3,
+                    long long ub2, long long ub3, long long ub4, long long ub5, long long z2, long long z3,
                     int lb1, int lb2, int lb3, long long s2, long long s3, long long s4, long long s5,
                     long long s6, long long s7, long long zoff0, long long hoff0, unsigned long long stream,
                     int fused, double ar, double ai)
@@ -247,8 +256,13 @@ int back_projection(const void* zekr, const void* ubox, void* htpsi, const int* 
         const long long n = (long long)ub5 * nim;
         scale_kernel<<<(int)((n + NT - 1) / NT), NT, 0, s>>>((double2*)ubox, n, make_double2(ar, ai));
     }
-    back_projection_kernel<<<dim3(p.ntile, nspin * nik * nim), NT, kSmem, s>>>(a);
-    check(cudaGetLastError(), "back_projection", "launch");
+    if (g_atom) {
+        back_projection_atom(zekr, ubox, htpsi, v2j, nspin, nio, nik, nim, ub2, ub3, ub4, ub5, z2, z3, lb1, lb2, lb3,
+                             s2, s3, s4, s5, s6, s7, zoff0, hoff0, stream);
+    } else {
+        back_projection_kernel<<<dim3(p.ntile, nspin * nik * nim), NT, kSmem, s>>>(a);
+        check(cudaGetLastError(), "back_projection", "launch");
+    }
     check(cudaStreamSynchronize(s), "back_projection", "cudaStreamSynchronize");
     return kOk;
 }
