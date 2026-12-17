@@ -57,7 +57,7 @@ module nonlocal_cuda
       integer(c_long_long), value :: z2
     end function back_projection_plan
 
-    integer(c_int) function back_projection(zekr, ubox, htpsi, v2j, nspin, nio, nik, nim, ub2, ub3, ub4, ub5, z3, &
+    integer(c_int) function back_projection(zekr, ubox, htpsi, v2j, nspin, nio, nik, nim, ub2, ub3, ub4, ub5, z2, z3, &
                                             lb1, lb2, lb3, s2, s3, s4, s5, s6, s7, zoff0, hoff0, stream, fused, ar, ai) &
                                             bind(C, name="back_projection")
       use iso_c_binding, only: c_int, c_long_long, c_double, c_double_complex
@@ -68,7 +68,7 @@ module nonlocal_cuda
       integer(c_int), intent(in) :: v2j(*)
       integer(c_int), value :: nspin, nio, nik, nim, lb1, lb2, lb3, fused
       real(c_double), value :: ar, ai
-      integer(c_long_long), value :: ub2, ub3, ub4, ub5, z3, s2, s3, s4, s5, s6, s7, zoff0, hoff0, stream
+      integer(c_long_long), value :: ub2, ub3, ub4, ub5, z2, z3, s2, s3, s4, s5, s6, s7, zoff0, hoff0, stream
     end function back_projection
   end interface
 
@@ -220,7 +220,7 @@ contains
       s(7) = s(6) * size(htpsi%zwf, 6)
       stream = transfer(acc_get_cuda_stream(acc_async_sync), stream)
       ierr = back_projection(ppg%zekr_uV, ubox, htpsi%zwf, ppg%v2j, Nspin, io_e - io_s + 1, ik_e - ik_s + 1, &
-                             im_e - im_s + 1, ub2, ub3, ub4, ub5, z3, &
+                             im_e - im_s + 1, ub2, ub3, ub4, ub5, z2, z3, &
                              lbound(htpsi%zwf, 1), lbound(htpsi%zwf, 2), lbound(htpsi%zwf, 3), &
                              s(2), s(3), s(4), s(5), s(6), s(7), (ik_s - lbound(ppg%zekr_uV, 3)) * z3, &
                              (ik_s - lbound(htpsi%zwf, 6)) * s(6) + (im_s - lbound(htpsi%zwf, 7)) * s(7), stream, &
