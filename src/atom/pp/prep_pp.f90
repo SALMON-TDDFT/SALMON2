@@ -536,6 +536,11 @@ SUBROUTINE dealloc_init_ps(ppg)
   if (allocated(ppg%ireferred_atom)) deallocate(ppg%ireferred_atom)
   if (allocated(ppg%ilocal_nlma2ilma)) deallocate(ppg%ilocal_nlma2ilma)
   if (allocated(ppg%ilocal_nlma2ia))   deallocate(ppg%ilocal_nlma2ia)
+
+  if (allocated(ppg%v2j))    deallocate(ppg%v2j)
+  if (allocated(ppg%v2nlma)) deallocate(ppg%v2nlma)
+  if (allocated(ppg%k2ilma)) deallocate(ppg%k2ilma)
+  if (allocated(ppg%k2j))    deallocate(ppg%k2j)
   
   return
 END SUBROUTINE dealloc_init_ps
