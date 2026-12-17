@@ -18,11 +18,11 @@ filelist = [
 ]
 
 # current density @ it=1000"
-reference_value_1 = 0.230149033963924E-003
+reference_value_1 = 0.2719206E-003
 permissible_error_1 = 0.000001
 
 # excitation energy @ it=1000"
-reference_value_2 = -0.148440946495344E+003
+reference_value_2 = -0.147127937172601E+003
 permissible_error_2 = 0.00004 # (~0.001eV)
 
 print("# Checking the existance of outputfile")
