@@ -278,6 +278,7 @@ CONTAINS
 
   SUBROUTINE calc_Total_Energy_periodic(mg,ewald,system,info,pp,ppg,fg,poisson,rion_update,energy)
     use structures
+    use ion_core_sum, only: ion_core_sum_update, zion_core
     use salmon_math
     use math_constants,only : pi,zi
     use salmon_global, only: kion,aEwald, cutoff_r, yn_jm, yn_fix_func, theory
@@ -401,18 +402,15 @@ CONTAINS
 
     etmp = 0d0
     E_wrk = 0d0
+    if (yn_jm=='n') call ion_core_sum_update(mg,info,system,ppg,fg)
     E_wrk_local_1 =0d0
     E_wrk_local_2 =0d0
 #ifdef USE_OPENACC
 !$acc parallel copyin(yn_jm)
-!$acc loop collapse(2) reduction(+:E_wrk_local_1,E_wrk_local_2,etmp) private(ix,iy,iz,g,rho_i,rho_e,ia,r,Gd)
+!$acc loop collapse(2) reduction(+:E_wrk_local_1,E_wrk_local_2,etmp) private(ix,iy,iz,rho_i,rho_e)
     do iz=mg%is(3),mg%ie(3)
     do iy=mg%is(2),mg%ie(2)
     do ix=mg%is(1),mg%ie(1)
-      g(1) = fg%vec_G(1,ix,iy,iz)
-      g(2) = fg%vec_G(2,ix,iy,iz)
-      g(3) = fg%vec_G(3,ix,iy,iz)
-      
       rho_e = poisson%zrhoG_ele(ix,iy,iz)
       E_wrk_local_1 = E_wrk_local_1 + sysvol* fg%coef(ix,iy,iz) * (abs(rho_e)**2*0.5d0)     ! Hartree
       
@@ -420,11 +418,7 @@ CONTAINS
         rho_i = ppg%zrhoG_ion(ix,iy,iz)
         E_wrk_local_2 = E_wrk_local_2 + sysvol* fg%coef(ix,iy,iz) * (-rho_e*conjg(rho_i))     ! electron-ion (valence)
         
-        do ia=info%ia_s,info%ia_e
-          r = system%Rion(1:3,ia)
-          Gd = g(1)*r(1) + g(2)*r(2) + g(3)*r(3)
-          etmp = etmp + conjg(rho_e)*ppg%zVG_ion(ix,iy,iz,Kion(ia))*exp(-zI*Gd)  ! electron-ion (core)
-        end do
+        etmp = etmp + conjg(rho_e)*zion_core(ix,iy,iz)  ! electron-ion (core)
       end if
     end do
     end do
@@ -435,15 +429,11 @@ CONTAINS
 #else
 !$omp parallel do collapse(2) default(none) &
 !$omp          reduction(+:E_wrk,etmp) &
-!$omp          private(ix,iy,iz,g,rho_i,rho_e,ia,r,Gd) &
-!$omp          shared(mg,fg,aEwald,system,sysvol,kion,poisson,ppg,info,yn_jm)
+!$omp          private(ix,iy,iz,rho_i,rho_e) &
+!$omp          shared(mg,fg,sysvol,poisson,ppg,zion_core,yn_jm)
     do iz=mg%is(3),mg%ie(3)
     do iy=mg%is(2),mg%ie(2)
     do ix=mg%is(1),mg%ie(1)
-      g(1) = fg%vec_G(1,ix,iy,iz)
-      g(2) = fg%vec_G(2,ix,iy,iz)
-      g(3) = fg%vec_G(3,ix,iy,iz)
-      
       rho_e = poisson%zrhoG_ele(ix,iy,iz)
       E_wrk(1) = E_wrk(1) + sysvol* fg%coef(ix,iy,iz) * (abs(rho_e)**2*0.5d0)     ! Hartree
       
@@ -451,11 +441,7 @@ CONTAINS
         rho_i = ppg%zrhoG_ion(ix,iy,iz)
         E_wrk(2) = E_wrk(2) + sysvol* fg%coef(ix,iy,iz) * (-rho_e*conjg(rho_i))     ! electron-ion (valence)
         
-        do ia=info%ia_s,info%ia_e
-          r = system%Rion(1:3,ia)
-          Gd = g(1)*r(1) + g(2)*r(2) + g(3)*r(3)
-          etmp = etmp + conjg(rho_e)*ppg%zVG_ion(ix,iy,iz,Kion(ia))*exp(-zI*Gd)  ! electron-ion (core)
-        end do
+        etmp = etmp + conjg(rho_e)*zion_core(ix,iy,iz)  ! electron-ion (core)
       end if
     end do
     end do
@@ -536,6 +522,9 @@ CONTAINS
     use salmon_global, only: yn_spinorbit
     use timer
     use nvtx_wrapper
+#ifdef USE_CUDA
+    use eigen_cuda, only: eigen_sums_cuda
+#endif
     implicit none
     type(s_dft_energy)                     :: energy
     type(s_orbital)                        :: tpsi,htpsi,ttpsi
@@ -550,6 +539,7 @@ CONTAINS
     integer :: ik,io,ispin,im,nk,no,is(3),ie(3),Nspin
     real(8) :: E_tmp,E_local(2),E_sum(2)
     real(8),allocatable :: wrk1(:,:,:),wrk2(:,:,:)
+    logical :: fused
     call nvtxStartRange('calc_eigen_energy', __LINE__)
     call timer_begin(LOG_EIGEN_ENERGY_CALC)
     if(info%im_s/=1 .or. info%im_e/=1) stop "error: calc_eigen_energy"
@@ -671,9 +661,16 @@ CONTAINS
       call timer_end(LOG_EIGEN_ENERGY_CALC)
       
     else ! complex wavefunctions
+      fused = .false.
+#ifdef USE_CUDA
+      call timer_begin(LOG_EIGEN_ENERGY_CALC)
+      if (yn_spinorbit == 'n') fused = eigen_sums_cuda(tpsi,htpsi,ttpsi,V_local,system,info,mg,im,wrk1,E_local)
+      call timer_end(LOG_EIGEN_ENERGY_CALC)
+#endif
     
     ! eigen energies (esp)
   
+      if (.not. fused) then
       call timer_begin(LOG_EIGEN_ENERGY_CALC)
       wrk1 = 0d0
 #ifdef USE_OPENACC
@@ -697,6 +694,7 @@ CONTAINS
 !$omp end parallel do
 #endif
       call timer_end(LOG_EIGEN_ENERGY_CALC)
+      end if
 
       call timer_begin(LOG_EIGEN_ENERGY_COMM_COLL)
       call comm_summation(wrk1,wrk2,nspin*no*nk,info%icomm_rko)
@@ -709,6 +707,7 @@ CONTAINS
       end if
       call timer_end(LOG_EIGEN_ENERGY_COMM_COLL)
 
+      if (.not. fused) then
     ! kinetic energy (E_kin)
       E_tmp = 0d0
 #ifdef USE_OPENACC
@@ -793,6 +792,7 @@ CONTAINS
       end if
       E_local(2) = E_tmp  ! E_local(1:2) is used as a temporal working array (iwata)
       call timer_end(LOG_EIGEN_ENERGY_CALC)
+      end if
 
     end if
     

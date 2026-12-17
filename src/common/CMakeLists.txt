@@ -11,6 +11,7 @@ set(SOURCES
    pack_unpack.f90
    sendrecv_grid.f90
    total_energy.f90
+   ion_core_sum.f90
    lattice.f90
    force.f90
    ieee_finite_check.f90
@@ -36,12 +37,9 @@ else ()
           cublas_wrapper.f90
           cusolver_wrapper.f90
           )
-    if(USE_CUDA)
-        set(SOURCES ${SOURCES}
-            zpseudo.cu
-            stencil_current.cu
-            )
-    endif()
+      if(USE_CUDA)
+          set(SOURCES ${SOURCES} hpsi_stencil.cu current_stencil.cu taylor_fuse.f90 stencil_cuda.f90 back_projection.cu back_projection_atom.cu forward_projection.cu nonlocal_cuda.f90 eigen_sums.cu eigen_cuda.f90 density_sum.cu density_cuda.f90)
+      endif()
   endif()
 endif ()
 
