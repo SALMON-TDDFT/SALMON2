@@ -21,6 +21,8 @@
 from optparse import OptionParser, OptionGroup
 import os
 import os.path
+import subprocess
+import sys
 
 SOURCE_DIR = os.path.dirname(__file__)
 
@@ -66,6 +68,8 @@ group.add_option('--enable-libxc',      action='store_true',  dest='libxc')
 group.add_option('--disable-libxc',     action='store_false', dest='libxc', help='enable/disable Libxc library.')
 group.add_option('--enable-fftw',        action='store_true',  dest='fftw')
 group.add_option('--disable-fftw',       action='store_false', dest='fftw', help='enable/disable computations FFTW library.')
+group.add_option('--enable-hse',         action='store_true',  dest='hse')
+group.add_option('--disable-hse',        action='store_false', dest='hse', help='enable/disable native CPU HSE.')
 group.add_option('--with-lapack',       action='store', type=str, default=None, dest='lapack_installdir', help='specify install path to LAPACK/ScaLAPACK')
 group.add_option('--with-libxc',        action='store', type=str, default=None, dest='libxc_installdir', help='specify install path to Libxc package')
 
@@ -107,6 +111,7 @@ add_option(dict, 'USE_SCALAPACK',       options.scalapack)
 add_option(dict, 'USE_EIGENEXA',        options.eigenexa)
 add_option(dict, 'USE_LIBXC',           options.libxc)
 add_option(dict, 'USE_FFTW',            options.fftw)
+add_option(dict, 'USE_HSE',             options.hse)
 
 add_option(dict, 'USE_OPT_ARRAY_PADDING',          options.padding)
 add_option(dict, 'USE_OPT_EXPLICIT_VECTORIZATION', options.explicit_vec)
@@ -126,4 +131,4 @@ for var in args:
 ### configuration
 comm = '{2} cmake {0} {1}'.format(define, SOURCE_DIR, env)
 print('    $ %s' % comm)
-os.system(comm)
+sys.exit(subprocess.call(comm, shell=True))
