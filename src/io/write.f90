@@ -2460,7 +2460,7 @@ contains
 
 !===================================================================================================================================
 
-  subroutine write_rt_spin(itt,ofl,system,lg,mg,info,stencil,ppg,psi)
+  subroutine write_rt_spin(itt,ofl,system,lg,mg,info,stencil,srg,ppg,psi)
     use structures
     use communication, only: comm_is_root
     use parallelization, only: nproc_id_global
@@ -2478,8 +2478,9 @@ contains
     type(s_rgrid)           ,intent(in) :: lg,mg
     type(s_parallel_info)   ,intent(in) :: info
     type(s_stencil)         ,intent(in) :: stencil
+    type(s_sendrecv_grid)               :: srg
     type(s_pp_grid)         ,intent(in) :: ppg
-    type(s_orbital)         ,intent(in) :: psi
+    type(s_orbital)                     :: psi
     !
     integer ik,io,i
     real(8) :: m(3),mag_orb(3,system%no,system%nk),spin_curr(3,0:3)
@@ -2499,7 +2500,7 @@ contains
     if(yn_out_mag_decomposed_rt=='y') call calc_magnetization_decomposed(system,mg,info,psi,mag_orb)
     if(yn_out_mag_micro_rt=='y') call calc_magnetization_micro(mg,m_micro)
 
-    call calc_spin_current(system,mg,stencil,info,psi,ppg,spin_curr_micro,spin_curr_band)
+    call calc_spin_current(system,mg,stencil,info,srg,psi,ppg,spin_curr_micro,spin_curr_band)
     
     spin_curr = 0d0
     do ik=1,system%nk
