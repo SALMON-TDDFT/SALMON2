@@ -260,12 +260,8 @@ jobs:
           if [ "${{ matrix.config }}" = basic ]; then
             python3 ../configure.py --enable-mpi
           else
-            # configure.py has no USE_HSE option, so call cmake directly.
-            # The bundled FindScaLAPACK.cmake fails with CMake 3.28, so pass the link flags directly.
-            cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_MPI=ON \
-              -DUSE_SCALAPACK=ON \
-              "-DScaLAPACK_VENDOR_FLAGS=-Wl,--no-as-needed -lscalapack-openmpi -llapack -lblas" \
-              -DUSE_EIGENEXA=ON -DUSE_LIBXC=ON -DUSE_HSE=ON
+            python3 ../configure.py --enable-mpi --enable-scalapack \
+              --enable-eigenexa --enable-libxc --enable-hse
           fi
 
       # The full config runs only tests that are registered only in the full build.
