@@ -185,8 +185,9 @@ contains
     end if
     call timer_end(LOG_CALC_FORCE_ELEC_ION)
 
+    ! Callers do not keep the halo current.
     if(info%if_divide_rspace) then
-       if(tpsi%update_zwf_overlap) call update_overlap_complex8(srg,mg,tpsi%zwf)
+       call update_overlap_complex8(srg,mg,tpsi%zwf)
     end if
 
     call timer_begin(LOG_CALC_FORCE_ELEC_ION)
@@ -378,7 +379,7 @@ contains
         end do
       end do
 #ifdef USE_OPENACC
-!$acc end loop
+!$acc end parallel loop
 #else
 !$omp end parallel do
 #endif
@@ -402,7 +403,7 @@ contains
       system%Force(:,ia) = system%Force(:,ia) + F_sum(:,ia)
     end do
 #ifdef USE_OPENACC
-!$acc end parallel
+!$acc end parallel loop
 #else
 !$omp end parallel do
 #endif
@@ -728,7 +729,7 @@ contains
             end do  !ipair
          end do     !ia
 #ifdef USE_OPENACC
-!$acc end kernels
+!$acc end kernels loop
 #else
 !$omp end parallel do
 #endif

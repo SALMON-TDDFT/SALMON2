@@ -1,0 +1,510 @@
+name: regression-test
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    branches: [develop-2.0.0]   # pull requests to develop-2.0.0 only
+  workflow_dispatch:
+    inputs:
+      testmode:
+        description: 'Same format as testmode in the PR body (all / skip / 101,102 ...)'
+        required: false
+        default: all
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  SHARDS: 5          # 723/724 take ~20 min each, so more than 5 shards does not help
+  EXCLUDE: ""        # testsuite IDs to exclude (comma-separated, e.g. "421"); empty = run all
+  PSEUDO_CACHE: ${{ github.workspace }}/.pseudo_cache
+
+jobs:
+  # ------------------------------------------------------------------
+  # Assign tests to shards and fetch pseudopotentials (once)
+  # ------------------------------------------------------------------
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Read testmode
+        id: mode
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          DISPATCH_TESTMODE: ${{ github.event.inputs.testmode }}
+        shell: python3 {0}
+        run: |
+          import os, re
+          testmode = ""
+          for line in (os.environ.get("PR_BODY") or "").splitlines():
+              m = re.search(r'\s*[\+\-\*]?\s*testmode\s*=(.*)', line)
+              if m:
+                  testmode = m.group(1).strip()
+          if os.environ.get("DISPATCH_TESTMODE"):
+              testmode = os.environ["DISPATCH_TESTMODE"].strip()
+          print("testmode =", repr(testmode))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("testmode=%s\n" % testmode)
+
+      - name: Write shard planner
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci"
+          cat > "$RUNNER_TEMP/ci/plan_shards.py" <<'PYEOF'
+          #!/usr/bin/env python3
+          """Split SALMON testsuites into N shards for parallel CI jobs.
+
+          - Tests referenced as ../NNN_xxx by any file in a test directory (preparation / verification / inputfile, ...) are dependencies and are put in the same shard
+          - Balances shards by measured run time (seconds, GitHub-hosted runner, MPI 4) using the LPT method
+          - Output: JSON for the GitHub Actions matrix
+          """
+          import json, os, re, sys
+
+          testdir = sys.argv[1] if len(sys.argv) > 1 else "testsuites"
+          nshards = int(os.environ.get("SHARDS", "4"))
+          testmode = os.environ.get("TESTMODE", "").strip()
+          exclude = {s for s in os.environ.get("EXCLUDE", "").split(",") if s.strip()}
+
+          # Measured times (tests not listed are assumed to take DEFAULT seconds)
+          TIMES = {
+              "723": 1180, "724": 1180, "725": 200, "181": 195, "701": 140,
+              "163": 130, "104": 110, "138": 106, "103": 104, "502": 102, "101": 70,
+              "195": 63, "184": 61, "501": 60, "194": 51, "161": 48, "137": 43,
+              "102": 40, "183": 32, "721": 28, "722": 25, "130": 18,
+          }
+          DEFAULT = 10
+
+          tests = {}
+          for d in sorted(os.listdir(testdir)):
+              m = re.match(r"(\d+)_", d)
+              if m and os.path.isdir(os.path.join(testdir, d)):
+                  tests[m.group(1)] = d
+
+          # Dependencies: ../NNN_ referenced by any file in the test directory (preparation / verification / inputfile, ...)
+          deps = {}
+          for tid, d in tests.items():
+              txt = ""
+              for fn in os.listdir(os.path.join(testdir, d)):
+                  p = os.path.join(testdir, d, fn)
+                  if os.path.isfile(p):
+                      txt += open(p, errors="ignore").read()
+              deps[tid] = sorted(set(re.findall(r"\.\./(\d+)_", txt)) & set(tests) - {tid})
+
+          def closure(tid, acc=None):
+              acc = set() if acc is None else acc
+              for dep in deps.get(tid, []):
+                  if dep not in acc:
+                      acc.add(dep)
+                      closure(dep, acc)
+              return acc
+
+          # testmode (same format as the Jenkins job)
+          if testmode == "skip":
+              print(json.dumps({"skip": True, "include": []}))
+              sys.exit(0)
+          if testmode in ("", "all"):
+              targets = list(tests)
+          else:
+              targets = [s.strip() for s in testmode.split(",") if s.strip() in tests]
+          targets = [t for t in targets if t not in exclude]
+
+          # Tests needed as dependencies are not assigned on their own (they are added to the shards that need them)
+          needed_as_dep = set()
+          for t in targets:
+              needed_as_dep |= closure(t)
+          roots = [t for t in targets if t not in needed_as_dep]
+
+          def cost(ids):
+              return sum(TIMES.get(i, DEFAULT) for i in ids)
+
+          shards = [set() for _ in range(max(1, nshards))]
+          for t in sorted(roots, key=lambda x: -cost({x} | closure(x))):
+              unit = {t} | closure(t)
+              best = min(range(len(shards)), key=lambda k: cost(shards[k] | unit))
+              shards[best] |= unit
+
+          # basic: one job per shard (full-only tests are not registered in the basic build, so they are not run there)
+          include = []
+          for k, s in enumerate(shards):
+              if s:
+                  ids = sorted(s)
+                  include.append({"config": "basic", "shard": str(k + 1), "ids": "|".join(ids), "est_sec": cost(s)})
+          # full: library tests only, in a single job (selected automatically inside the job)
+          if include:
+              sel = "" if testmode in ("", "all") else ",".join(sorted(targets))
+              include.append({"config": "full", "shard": "lib", "ids": "", "sel": sel, "est_sec": 0})
+
+          print(json.dumps({"skip": not include, "include": include}))
+          PYEOF
+
+      - name: Plan shards
+        id: plan
+        env:
+          TESTMODE: ${{ steps.mode.outputs.testmode }}
+        run: |
+          json=$(python3 -I "$RUNNER_TEMP/ci/plan_shards.py" testsuites)
+          echo "$json" | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          for s in d["include"]:
+              print("%s / %s: ~%d min  %s" % (s["config"], s["shard"], s["est_sec"] // 60, s["ids"].replace("|", " ") or "(library tests, auto)"))'
+          echo "skip=$(echo "$json" | python3 -c 'import json,sys; print(str(json.load(sys.stdin)["skip"]).lower())')" >> "$GITHUB_OUTPUT"
+          echo "shards=$(echo "$json" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["include"]))')" >> "$GITHUB_OUTPUT"
+
+      # ---- Pseudopotentials: download once here and cache ----
+      - name: Restore pseudopotential cache
+        id: pseudo
+        if: steps.plan.outputs.skip != 'true'
+        uses: actions/cache/restore@v5
+        with:
+          path: .pseudo_cache
+          key: pseudo-${{ hashFiles('testsuites/*/preparation') }}
+          restore-keys: pseudo-
+
+      # Download failures do not stop the job (missing files are retried by wget in each test's preparation)
+      - name: Download pseudopotentials
+        id: dl
+        if: steps.plan.outputs.skip != 'true' && steps.pseudo.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$PSEUDO_CACHE"
+          missing=0
+          for url in $(grep -ho 'https\?://[^ ]*' testsuites/*/preparation | sort -u); do
+            f="$PSEUDO_CACHE/$(basename "$url")"
+            [ -s "$f" ] && continue
+            https_url="https://${url#*://}"
+            for u in "$https_url" "$url"; do
+              if curl -fsSL --connect-timeout 20 --max-time 120 --retry 2 --retry-delay 5 -o "$f.tmp" "$u"; then
+                mv "$f.tmp" "$f"; break
+              fi
+            done
+            if [ ! -s "$f" ]; then
+              rm -f "$f.tmp"; missing=1
+              echo "::warning::download failed: $url"
+            fi
+          done
+          ls -l "$PSEUDO_CACHE"
+          echo "complete=$([ $missing = 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      # Save the cache only when all files were downloaded
+      - name: Save pseudopotential cache
+        if: steps.dl.outputs.complete == 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: .pseudo_cache
+          key: pseudo-${{ hashFiles('testsuites/*/preparation') }}
+
+  # ------------------------------------------------------------------
+  # Build + tests per shard (config x shard run in parallel)
+  # ------------------------------------------------------------------
+  test:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    name: ${{ matrix.config }} / ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.shards) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      OMP_NUM_THREADS: 2          # Same as Jenkins: MPI 4 x OMP 2 = 8 threads on 4 vCPUs
+      OMP_WAIT_POLICY: passive    # Required: without it, spin-waiting makes runs >10x slower
+      OMP_STACKSIZE: 10G
+      OMPI_MCA_rmaps_base_oversubscribe: 1
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Restore pseudopotential cache
+        uses: actions/cache/restore@v5
+        with:
+          path: .pseudo_cache
+          key: pseudo-${{ hashFiles('testsuites/*/preparation') }}
+          restore-keys: pseudo-
+
+      # Replace wget in preparation: copy from the cache if present, otherwise call the real wget
+      - name: Install wget shim
+        run: |
+          mkdir -p "$PSEUDO_CACHE" "$HOME/shim"
+          cat > "$HOME/shim/wget" <<'EOF'
+          #!/bin/sh
+          for a in "$@"; do case "$a" in http*) url="$a";; esac; done
+          f="$PSEUDO_CACHE/$(basename "$url")"
+          if [ -s "$f" ]; then exec cp "$f" .; fi
+          echo "wget shim: $f not cached, downloading" >&2
+          exec /usr/bin/wget --timeout=30 --tries=3 "$@"
+          EOF
+          chmod +x "$HOME/shim/wget"
+          echo "$HOME/shim" >> "$GITHUB_PATH"
+
+      # ---- Build ----
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gfortran libopenmpi-dev openmpi-bin liblapack-dev libblas-dev python-is-python3 python3-numpy
+          if [ "${{ matrix.config }}" = full ]; then
+            sudo apt-get install -y libscalapack-openmpi-dev libxc-dev libfftw3-dev pkg-config
+          fi
+
+      - name: Configure
+        env:
+          FC: mpif90
+          CC: mpicc
+          FFLAGS: -O2 -fopenmp -fallow-argument-mismatch
+          CFLAGS: -O2 -fopenmp
+        run: |
+          mkdir build && cd build
+          if [ "${{ matrix.config }}" = basic ]; then
+            python3 ../configure.py --enable-mpi
+          else
+            python3 ../configure.py --enable-mpi --enable-scalapack \
+              --enable-eigenexa --enable-libxc --enable-hse
+          fi
+
+      # The full config runs only tests that are registered only in the full build.
+      # Configure the basic config too (no build), compare the ctest lists, and select automatically.
+      - name: Select library tests (full only)
+        id: fullsel
+        if: matrix.config == 'full'
+        env:
+          FC: mpif90
+          CC: mpicc
+          FFLAGS: -O2 -fopenmp -fallow-argument-mismatch
+          CFLAGS: -O2 -fopenmp
+          SEL_IDS: ${{ matrix.sel }}
+        run: |
+          mkdir -p build-basic
+          (cd build-basic && python3 ../configure.py --enable-mpi > /dev/null)
+          list_ids() { ctest --test-dir "$1" -N | sed -n 's/.*Test *#[0-9]*: run_\([0-9]*\)_.*/\1/p' | sort -u; }
+          full_only=$(comm -23 <(list_ids build) <(list_ids build-basic) | tr '\n' ' ')
+          echo "tests only in full build: $full_only"
+          regex=$(FULL_ONLY="$full_only" python3 -I - <<'PYEOF'
+          import os, re
+          full_only = set(os.environ["FULL_ONLY"].split())
+          sel = {s.strip() for s in os.environ.get("SEL_IDS", "").split(",") if s.strip()}
+          exclude = {s.strip() for s in os.environ.get("EXCLUDE", "").split(",") if s.strip()}
+          targets = (full_only & sel if sel else full_only) - exclude
+          # Also include dependencies (../NNN_ referenced by any file in the test directory)
+          deps = {}
+          for d in os.listdir("testsuites"):
+              m = re.match(r"(\d+)_", d)
+              if not m or not os.path.isdir(os.path.join("testsuites", d)):
+                  continue
+              txt = ""
+              for fn in os.listdir(os.path.join("testsuites", d)):
+                  p = os.path.join("testsuites", d, fn)
+                  if os.path.isfile(p):
+                      txt += open(p, errors="ignore").read()
+              deps[m.group(1)] = set(re.findall(r"\.\./(\d+)_", txt)) - {m.group(1)}
+          todo, ids = list(targets), set(targets)
+          while todo:
+              for dep in deps.get(todo.pop(), ()):
+                  if dep not in ids:
+                      ids.add(dep); todo.append(dep)
+          print("^(prep|run|verify)_(%s)_" % "|".join(sorted(ids)) if ids else "NONE")
+          PYEOF
+          )
+          echo "selected: $regex"
+          echo "regex=$regex" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        if: steps.fullsel.outputs.regex != 'NONE'
+        run: |
+          if [ "${{ matrix.config }}" = full ]; then
+            # EigenExa 2.4b assigns BOZ constants to REAL, which is an error with gfortran>=10.
+            # Add the flag to the mpif90 wrapper itself so it applies even if EigenExa overrides FFLAGS
+            # (keep the default wrapper flags and append -fallow-invalid-boz).
+            export OMPI_FCFLAGS="$(mpif90 --showme:compile) -fallow-invalid-boz"
+          fi
+          make -C build -j"$(nproc)"
+
+      # ---- Tests (this shard only, including dependencies) ----
+      - name: Regression test
+        if: steps.fullsel.outputs.regex != 'NONE'
+        working-directory: build
+        env:
+          TEST_REGEX: ${{ matrix.config == 'full' && steps.fullsel.outputs.regex || format('^(prep|run|verify)_({0})_', matrix.ids) }}
+        run: |
+          ulimit -s unlimited
+          echo "test selection: $TEST_REGEX"
+          exclude_opt=()
+          if [ -n "$EXCLUDE" ]; then exclude_opt=(-E "_(${EXCLUDE//,/|})_"); fi
+          ctest --output-on-failure --timeout 1800 --output-junit ctest-junit.xml \
+            -R "$TEST_REGEX" "${exclude_opt[@]}"
+
+      - name: Upload test outputs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ctest-results-${{ matrix.config }}-${{ matrix.shard }}
+          path: |
+            build/ctest-junit.xml
+            build/Testing/Temporary/LastTest.log
+            build/testsuites/*/outputfile
+
+  # ------------------------------------------------------------------
+  # Aggregate results of all shards into the run Summary
+  # ------------------------------------------------------------------
+  summary:
+    needs: [plan, test]
+    if: always() && needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download test results
+        continue-on-error: true      # keep going even if every job failed to build and there are no artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: ctest-results-*
+          path: results
+
+      - name: Write summary script
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci"
+          cat > "$RUNNER_TEMP/ci/ctest_summary.py" <<'PYEOF'
+          #!/usr/bin/env python3
+          """Aggregate ctest JUnit files from all shards into a GitHub job summary.
+
+          usage: ctest_summary.py RESULTS_DIR
+            RESULTS_DIR/ctest-results-<config>-<shard>/ctest-junit.xml
+          env:
+            SHARDS_JSON   matrix from the plan job (used as the list of target testsuites)
+            EXCLUDE       excluded testsuite IDs (comma-separated)
+            TEST_RESULT   overall result of the test job (success / failure / cancelled ...)
+            GITHUB_STEP_SUMMARY  output file (stdout if unset)
+          """
+          import glob, json, os, re, sys
+          import xml.etree.ElementTree as ET
+
+          resdir = sys.argv[1] if len(sys.argv) > 1 else "results"
+          exclude = sorted(s.strip() for s in os.environ.get("EXCLUDE", "").split(",") if s.strip())
+
+          # Target testsuites (as assigned by plan)
+          expected = set()
+          for s in json.loads(os.environ.get("SHARDS_JSON") or "[]"):
+              expected |= {i for i in s.get("ids", "").split("|") if i}
+
+          STEP = {"prep": "preparation", "run": "run", "verify": "verification"}
+          suites = {}   # id -> dict(name, configs, steps{step: status}, fail, time)
+          jobs = []     # (job, n_tests, n_fail, time)
+
+          for path in sorted(glob.glob(os.path.join(resdir, "ctest-results-*", "ctest-junit.xml"))):
+              job = os.path.basename(os.path.dirname(path))[len("ctest-results-"):]
+              config = job.split("-")[0]
+              root = ET.parse(path).getroot()
+              n = nf = 0
+              t_job = 0.0
+              for tc in root.iter("testcase"):
+                  m = re.match(r"(prep|run|verify)_(\d+)_(.*)", tc.get("name", ""))
+                  if not m:
+                      continue
+                  step, tid, name = m.groups()
+                  t = float(tc.get("time") or 0)
+                  status = tc.get("status", "")
+                  fail = tc.find("failure")
+                  n += 1
+                  t_job += t
+                  s = suites.setdefault(tid, {"name": "%s_%s" % (tid, name), "configs": set(),
+                                              "fail": [], "jt": {}, "ok": True, "ran": False})
+                  s["configs"].add(config)
+                  s["jt"][job] = s["jt"].get(job, 0.0) + t   # if run in several shards as a dependency, the maximum is used
+                  if status == "run":
+                      s["ran"] = True
+                  elif status in ("notrun", "disabled"):
+                      # e.g. skipped because a dependency failed
+                      s["ok"] = False
+                      s["fail"].append("%s: %s (%s)" % (config, STEP[step], "not run"))
+                  else:
+                      s["ran"] = True
+                      s["ok"] = False
+                      msg = fail.get("message") if fail is not None else status
+                      s["fail"].append("%s: %s (%s)" % (config, STEP[step], msg))
+                      if fail is not None or status == "fail":
+                          nf += 1
+              jobs.append((job, n, nf, t_job))
+
+          expected = (expected | set(suites)) - set(exclude)
+          passed = sorted(t for t in expected if t in suites and suites[t]["ok"])
+          failed = sorted(t for t in expected if t in suites and not suites[t]["ok"])
+          notrun = sorted(t for t in expected if t not in suites)
+
+          def fmt(sec):
+              sec = int(round(sec))
+              return "%d:%02d" % (sec // 60, sec % 60)
+
+          out = []
+          icon = "✅" if not failed and not notrun else "❌"
+          out.append("## %s Regression test: %d / %d testsuites passed" % (icon, len(passed), len(expected)))
+          out.append("")
+          out.append("| Passed | Failed | Not run | Excluded |")
+          out.append("|---:|---:|---:|---:|")
+          out.append("| %d | %d | %d | %d |" % (len(passed), len(failed), len(notrun), len(exclude)))
+          out.append("")
+          if exclude:
+              out.append("Excluded: %s" % ", ".join(exclude))
+              out.append("")
+          if os.environ.get("TEST_RESULT") not in (None, "", "success"):
+              out.append("> Result of the test job: **%s**" % os.environ["TEST_RESULT"])
+              out.append("")
+
+          if failed:
+              out.append("### ❌ Failed testsuites")
+              out.append("")
+              out.append("| testsuite | Failed step |")
+              out.append("|---|---|")
+              for t in failed:
+                  out.append("| %s | %s |" % (suites[t]["name"], "<br>".join(suites[t]["fail"])))
+              out.append("")
+          if notrun:
+              out.append("### ⚠️ Testsuites not run (build failure, cancelled job, ...)")
+              out.append("")
+              out.append(", ".join(notrun))
+              out.append("")
+
+          out.append("### Per job")
+          out.append("")
+          out.append("| Job | ctest tests | Failed | Test time |")
+          out.append("|---|---:|---:|---:|")
+          for job, n, nf, t in jobs:
+              out.append("| %s | %d | %d | %s |" % (job.replace("-", " / ", 1), n, nf, fmt(t)))
+          out.append("")
+
+          out.append("<details><summary>All testsuites</summary>")
+          out.append("")
+          out.append("| testsuite | Result | Config | Time |")
+          out.append("|---|---|---|---:|")
+          for t in sorted(expected):
+              if t in suites:
+                  s = suites[t]
+                  out.append("| %s | %s | %s | %s |" % (s["name"], "✅" if s["ok"] else "❌",
+                                                       ", ".join(sorted(s["configs"])), fmt(max(s["jt"].values()))))
+              else:
+                  out.append("| %s | ⚠️ not run | | |" % t)
+          out.append("")
+          out.append("</details>")
+
+          text = "\n".join(out) + "\n"
+          dest = os.environ.get("GITHUB_STEP_SUMMARY")
+          if dest:
+              with open(dest, "a") as f:
+                  f.write(text)
+          else:
+              sys.stdout.write(text)
+
+          # Also report failures as annotations
+          for t in failed:
+              print("::error title=testsuite failed::%s — %s" % (suites[t]["name"], "; ".join(suites[t]["fail"])))
+          for t in notrun:
+              print("::warning title=testsuite not run::%s" % t)
+
+          if failed or notrun or os.environ.get("TEST_RESULT") != "success":
+              sys.exit(1)
+          PYEOF
+
+      - name: Summarize
+        env:
+          SHARDS_JSON: ${{ needs.plan.outputs.shards }}
+          TEST_RESULT: ${{ needs.test.result }}
+        run: python3 -I "$RUNNER_TEMP/ci/ctest_summary.py" results
