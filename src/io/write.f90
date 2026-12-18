@@ -1473,9 +1473,10 @@ contains
     character(100) :: file_gs_info
 
     file_gs_info = trim(base_directory)//trim(sysname)//"_info.data"
-    fh = open_filehandle(trim(file_gs_info))
 
     if(comm_is_root(nproc_id_global)) then
+
+       fh = open_filehandle(trim(file_gs_info))
 
        write(fh,*) "Total number of iteration = ", Miter
        write(fh,*)
