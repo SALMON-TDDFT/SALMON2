@@ -415,6 +415,7 @@ contains
                         & mg%is_array(2):mg%ie_array(2), &
                         & mg%is_array(3):mg%ie_array(3), &
                         & 1:system%nspin,info%io_s:info%io_e,info%ik_s:info%ik_e,info%im_s:info%im_e)
+    real(8), allocatable :: vtau_tmp(:,:,:), uvel_tmp(:,:,:,:)
     call nvtxStartRange('predictor_corrector', __LINE__)
 
     !$omp workshare
@@ -430,11 +431,10 @@ contains
     psi_tmp = spsi_in%zwf
     !$omp end workshare
     
-!  if(functional == 'VS98' .or. functional == 'TPSS')then
-!    tmass_t=tmass
-!    tjr_t=tjr
-!    tjr2_t=tjr2
-!  end if
+    if(system%xc_payload%use_tau_operator) then
+      allocate(vtau_tmp, source=system%xc_payload%vtau%f)
+      allocate(uvel_tmp, source=system%xc_payload%uvel%v)
+    end if
     
     ! spsi_in --> spsi_out (tpsi = working array)
     call taylor(mg,system,info,stencil,srg,spsi_in,spsi_out,tpsi,ppg,V_local,rt)
@@ -475,11 +475,13 @@ contains
     if(propagator=='hse_taylor4')call hse_taylor_stage(1)
 #endif
 
-!  if(functional == 'VS98' .or. functional == 'TPSS')then
-!    tmass=0.5d0*(tmass+tmass_t)
-!    tjr=0.5d0*(tjr+tjr_t)
-!    tjr2=0.5d0*(tjr2+tjr2_t)
-!  end if
+    ! meta-GGA: the tau operator needs the midpoint fields as well as V_local
+    if(system%xc_payload%use_tau_operator) then
+      !$omp workshare
+      system%xc_payload%vtau%f = 0.5d0* ( vtau_tmp + system%xc_payload%vtau%f )
+      system%xc_payload%uvel%v = 0.5d0* ( uvel_tmp + system%xc_payload%uvel%v )
+      !$omp end workshare
+    end if
     
     call nvtxEndRange
     return
