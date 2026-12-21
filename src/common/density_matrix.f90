@@ -549,6 +549,7 @@ contains
         end if ! yn_spinorbit=='y'
       else ! yn_jm == 'n'
         wrk3=0.d0
+!$acc exit data copyout(jx,jy,jz)
       end if ! yn_jm == 'n'
 
       wrk4(1) = jx
