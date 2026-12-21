@@ -25,7 +25,8 @@ CONTAINS
   SUBROUTINE calc_Total_Energy_isolated(system,info,lg,mg,pp,ppg,fg,poisson,rho,Vh,Vxc,rion_update,energy)
     use structures
     use math_constants,only : pi,zi
-    use salmon_global, only: kion, yn_jm, method_poisson, yn_ffte, natom, yn_fix_func, theory
+    use salmon_global, only: kion, yn_jm, method_poisson, yn_ffte, natom, yn_fix_func, theory, yn_spinorbit
+    use noncollinear_module, only: vxc_rho_noncollinear
 #ifdef USE_FFTW
     use salmon_global,only : yn_fftw
 #endif
@@ -44,7 +45,7 @@ CONTAINS
     logical                 ,intent(in) :: rion_update
     type(s_dft_energy)                  :: energy
     !
-    integer :: io,ik,ispin,Nspin
+    integer :: io,ik,ispin,Nspin,nspin_esp
     integer :: ix,iy,iz,ia,ib
     real(8) :: sum1,sum2,Eion,Etot,rr,r(3),g(3),Gd,sysvol,E_wrk(5),E_sum(5)
     real(8) :: etmp
@@ -78,12 +79,14 @@ CONTAINS
       if(yn_jm=='y') energy%E_ion_ion = 0d0
     end if
 
+    nspin_esp = Nspin
+    if(yn_spinorbit=='y') nspin_esp = 1 ! both spin slots hold the same states
     Etot = 0d0
 !$omp parallel do collapse(3) default(none) &
 !$omp          reduction(+:Etot) &
 !$omp          private(ispin,ik,io) &
-!$omp          shared(Nspin,system,energy)
-    do ispin=1,Nspin
+!$omp          shared(nspin_esp,system,energy)
+    do ispin=1,nspin_esp
     do ik=1,system%nk
     do io=1,system%no
       Etot = Etot + system%rocc(io,ik,ispin) * energy%esp(io,ik,ispin)
@@ -251,6 +254,7 @@ CONTAINS
         end do
       end do
     end select
+    if(yn_spinorbit=='y') sum1 = sum1 - vxc_rho_noncollinear(rho,mg)
 
     call timer_end(LOG_TE_ISOLATED_CALC)
 
@@ -280,7 +284,7 @@ CONTAINS
     use structures
     use salmon_math
     use math_constants,only : pi,zi
-    use salmon_global, only: kion,aEwald, cutoff_r, yn_jm, yn_fix_func, theory
+    use salmon_global, only: kion,aEwald, cutoff_r, yn_jm, yn_fix_func, theory, yn_spinorbit
     use communication, only: comm_summation,comm_is_root
     use timer
     use nvtx_wrapper
@@ -296,7 +300,7 @@ CONTAINS
     logical                 ,intent(in) :: rion_update
     type(s_dft_energy)                  :: energy
     !
-    integer :: ix,iy,iz,iia,ia,ib,zps1,zps2,ipair,ispin,ik,io
+    integer :: ix,iy,iz,iia,ia,ib,zps1,zps2,ipair,ispin,ik,io,nspin_esp
     real(8) :: rr,rab(3),r(3),E_tmp,E_tmp_l,g(3),Gd,sysvol,E_wrk(5),E_sum(5)
     real(8) :: E_wrk_local_1,E_wrk_local_2
     real(8) :: etmp
@@ -306,8 +310,10 @@ CONTAINS
     call timer_begin(LOG_TE_PERIODIC_CALC)
 
     if(yn_fix_func=='y' .and. theory(1:3)/='dft') then
+      nspin_esp = system%Nspin
+      if(yn_spinorbit=='y') nspin_esp = 1 ! both spin slots hold the same states
       E_tmp = 0d0
-      do ispin=1,system%Nspin
+      do ispin=1,nspin_esp
       do ik=1,system%nk
       do io=1,system%no
         E_tmp = E_tmp + system%wtk(ik) * system%rocc(io,ik,ispin) * energy%esp(io,ik,ispin)
