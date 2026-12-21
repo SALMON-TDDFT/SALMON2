@@ -409,6 +409,7 @@ SUBROUTINE time_evolution_step(Mit,itotNtime,itt,lg,mg,system,rt,info,stencil,xc
 contains
 
   subroutine predictor_corrector
+    use noncollinear_module, only: save_vxc_noncollinear, average_vxc_noncollinear
     implicit none
     real(8) :: V_tmp(mg%is(1):mg%ie(1),mg%is(2):mg%ie(2),mg%is(3):mg%ie(3),1:system%nspin)
     complex(8) :: psi_tmp(mg%is_array(1):mg%ie_array(1), &
@@ -416,6 +417,7 @@ contains
                         & mg%is_array(3):mg%ie_array(3), &
                         & 1:system%nspin,info%io_s:info%io_e,info%ik_s:info%ik_e,info%im_s:info%im_e)
     call nvtxStartRange('predictor_corrector', __LINE__)
+    if(yn_spinorbit=='y') call save_vxc_noncollinear
 
     !$omp workshare
     V_tmp(:,:,:,1) = V_local(1)%f
@@ -466,6 +468,8 @@ contains
       V_local(2)%f = 0.5d0* ( V_tmp(:,:,:,2) + V_local(2)%f )
       !$omp end workshare
     end if
+    ! spin-orbit: the XC potential is in vxc_mat, not in V_local
+    if(yn_spinorbit=='y') call average_vxc_noncollinear
     
     !$omp workshare
     spsi_in%zwf = psi_tmp
