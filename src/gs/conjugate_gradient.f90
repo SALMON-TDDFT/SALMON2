@@ -762,7 +762,7 @@ subroutine preconditioning_zgk(mg,system,info,gk,pre_gk)
   use preconditioning_sub, only: zstencil_preconditioning,zstencil_nonorthogonal_preconditioning
   use structures
   use sendrecv_grid, only: update_overlap_complex8
-  use salmon_global, only: yn_want_communication_overlapping,alpha_pre
+  use salmon_global, only: alpha_pre
   implicit none
   type(s_rgrid),intent(in) :: mg
   type(s_dft_system),intent(in) :: system
@@ -773,16 +773,12 @@ subroutine preconditioning_zgk(mg,system,info,gk,pre_gk)
   integer :: io,ik,ispin,nspin
   real(8) :: alpha
   integer :: is(3),ie(3)
-  logical :: is_enable_overlapping
   nspin = system%nspin
 
   alpha = alpha_pre
 
-  is_enable_overlapping = (yn_want_communication_overlapping == 'y') .and. &
-                          stencil%if_orthogonal .and. &
-                          info%if_divide_rspace
-
-  if(info%if_divide_rspace .and. .not. is_enable_overlapping) then
+  ! the preconditioning stencil reads the halo and has no overlapped variant
+  if(info%if_divide_rspace) then
     call update_overlap_complex8(srg, mg, gk%zwf)
   end if
 
