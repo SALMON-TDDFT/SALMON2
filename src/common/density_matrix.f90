@@ -393,6 +393,19 @@ contains
       if ( yn_jm == 'n' ) then
         if ( yn_spinorbit=='y' ) then
           call timer_begin(LOG_CURRENT_SO_NONLOCAL)
+          if ( info%if_divide_rspace ) then
+!$acc exit data copyout(jx,jy,jz)
+          do ik=info%ik_s,info%ik_e
+          do io=info%io_s,info%io_e
+            call calc_current_nonlocal_rdivided_so &
+                 ( wrk3,psi%zwf(:,:,:,:,io,ik,im),ppg,mg%is_array,mg%ie_array,ik,info%icomm_r )
+            wrk4 = wrk3 * system%rocc(io,ik,ispin) * system%wtk(ik)
+            jx = jx + wrk4(1)
+            jy = jy + wrk4(2)
+            jz = jz + wrk4(3)
+          end do
+          end do
+          else
 !$acc kernels copyin(ispin,im) copy(jx,jy,jz)
 !$acc loop gang private(ik,io,wrk3,wrk4) reduction(+:jx,jy,jz) collapse(2) independent
           do ik=info%ik_s,info%ik_e
@@ -407,6 +420,7 @@ contains
           end do
 !$acc end kernels
 !$acc exit data copyout(jx,jy,jz)
+          end if
           call timer_end(LOG_CURRENT_SO_NONLOCAL)
         else ! yn_spinorbit=='y'
 #if defined(USE_GEMM)
@@ -560,7 +574,8 @@ contains
 !$omp             private(ik,io,kAc,wrk1,wrk2,wrk3,uVpsi) &
 !$omp             shared(info,system,mg,stencil,ppg,psi,uVpsibox2,BT,im,ispin,yn_jm) &
 !$omp             shared(yn_spinorbit) &
-!$omp             reduction(+:wrk4) if(current_omp_mode)
+!$omp             reduction(+:wrk4) &
+!$omp             if(current_omp_mode .and. .not.(info%if_divide_rspace .and. yn_spinorbit=='y'))
       do ik=info%ik_s,info%ik_e
       do io=info%io_s,info%io_e
 

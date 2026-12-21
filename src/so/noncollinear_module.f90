@@ -406,17 +406,19 @@ contains
   
 ! spin current density
 ! cf. N. Tancogne-Dejean et al, npj Computational Materials 8, 145 (2022).
-  subroutine calc_spin_current(system,mg,stencil,info,psi,ppg,spin_curr_micro,spin_curr_band)
+  subroutine calc_spin_current(system,mg,stencil,info,srg,psi,ppg,spin_curr_micro,spin_curr_band)
     use structures
+    use sendrecv_grid, only: update_overlap_complex8
     use communication, only: comm_summation
-    use pseudo_pt_current_so, only: calc_spin_current_nonlocal
+    use pseudo_pt_current_so, only: calc_spin_current_nonlocal, calc_spin_current_nonlocal_rdivided
     use stencil_sub, only: calc_gradient_psi
     implicit none
     type(s_dft_system)   ,intent(in) :: system
     type(s_rgrid)        ,intent(in) :: mg
     type(s_stencil)      ,intent(in) :: stencil
     type(s_parallel_info),intent(in) :: info
-    type(s_orbital)      ,intent(in) :: psi
+    type(s_sendrecv_grid)            :: srg
+    type(s_orbital)                  :: psi
     type(s_pp_grid)      ,intent(in) :: ppg
     real(8)                          :: spin_curr_micro(3,0:3, &
                                         & mg%is(1):mg%ie(1),mg%is(2):mg%ie(2),mg%is(3):mg%ie(3))
@@ -434,8 +436,7 @@ contains
                        & ,mg%is_array(3):mg%ie_array(3),2)
 
     if(info%if_divide_rspace) then
-    !!!! future work
-      stop ("calc_spin_current_density: r-space parallelization for spin-noncollinear systems is not implemented")
+      call update_overlap_complex8(srg, mg, psi%zwf)
     end if
 
     wrk_micro = 0d0
@@ -472,7 +473,12 @@ contains
       end do
       end do
       
-      call calc_spin_current_nonlocal(jspin_nl,psi%zwf(:,:,:,:,io,ik,im),ppg,mg%is_array,mg%ie_array,ik )
+      if(info%if_divide_rspace) then
+        call calc_spin_current_nonlocal_rdivided(jspin_nl,psi%zwf(:,:,:,:,io,ik,im),ppg,mg%is_array,mg%ie_array,ik &
+        &                                       ,info%icomm_r)
+      else
+        call calc_spin_current_nonlocal(jspin_nl,psi%zwf(:,:,:,:,io,ik,im),ppg,mg%is_array,mg%ie_array,ik )
+      end if
       wrk_band(:,:,io,ik) = ( jspin_l + jspin_nl ) / dble(system%ngrid)
       
     end do ! io
