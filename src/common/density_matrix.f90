@@ -314,7 +314,7 @@ contains
 
     call timer_begin(LOG_CURRENT_CALC_UVPSI_RDIVIDED)
     if (info%if_divide_rspace .and. yn_jm=='n' .and. .not. yn_spinorbit=='y') then
-#if !defined(USE_OPENACC)
+#if !(defined(USE_OPENACC) && defined(USE_GEMM))
       call calc_uVpsi_rdivided(nspin,info,ppg,psi,uVpsibox,uVpsibox2)
       allocate(uVpsi(ppg%Nlma))
 #endif
@@ -532,6 +532,21 @@ contains
             end if
           end do
 #else
+          if (info%if_divide_rspace) then
+          ! a projector may span several subdomains: use the summed <uV|psi> on the host
+!$acc update self(jx,jy,jz)
+            do ik=info%ik_s,info%ik_e
+            do io=info%io_s,info%io_e
+              uVpsi(:) = uVpsibox2(ispin,io,ik,im,:)
+              call calc_current_nonlocal_rdivided(wrk3,psi%zwf(:,:,:,ispin,io,ik,im),ppg,mg%is_array,mg%ie_array,ik,uVpsi)
+              wrk4 = wrk3 * system%rocc(io,ik,ispin) * system%wtk(ik)
+              jx = jx + wrk4(1)
+              jy = jy + wrk4(2)
+              jz = jz + wrk4(3)
+            end do
+            end do
+!$acc update device(jx,jy,jz)
+          else
 !$acc kernels copyin(ispin,im)
 !$acc loop gang private(ik,io,wrk3,wrk4) reduction(+:jx,jy,jz) collapse(2) independent
           do ik=info%ik_s,info%ik_e
@@ -544,6 +559,7 @@ contains
           end do
           end do
 !$acc end kernels
+          end if
 #endif
 !$acc exit data copyout(jx,jy,jz)
         end if ! yn_spinorbit=='y'
@@ -610,7 +626,7 @@ contains
     end do
 
     if (info%if_divide_rspace .and. yn_jm=='n' .and. .not. yn_spinorbit=='y') then
-#if !defined(USE_OPENACC)
+#if !(defined(USE_OPENACC) && defined(USE_GEMM))
       deallocate(uVpsibox,uVpsibox2,uVpsi)
 #endif
     end if
