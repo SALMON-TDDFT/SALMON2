@@ -115,6 +115,8 @@ contains
 
       ! Loop for all:
       do m = 0, wfi%nporbital-1
+        ! No orbitals: irank_io(io_s_all(m)) would be the next process, sending unnormalised ones.
+        if(wfi%numo_all(m) == 0) cycle
         if(wfi%id_o==m)then
 
           if(wfi%numo < 32) then
@@ -376,7 +378,7 @@ contains
           call comm_bcast( wf_block_send, wfi%icomm_o, wfi%irank_io(wfi%io_s_all(m)))
 
           umat_tmp=0.d0
-          if( wfi%id_o > m )then
+          if( wfi%id_o > m .and. wfi%numo > 0 )then
 #ifdef USE_OPENACC
 !$acc data copyin(wf_block_send(:,:,:,:,1),wf_block(:,:,:,:,1)) copyout(umat_tmp)
             call cublaszgemm(TRANSA, TRANSB, wfi%numo_max, wfi%numo, nsize_rg_so,  &
