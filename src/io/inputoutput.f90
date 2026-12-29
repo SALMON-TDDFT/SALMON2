@@ -3195,6 +3195,8 @@ contains
       end if
     end if
 
+    if(cutoff_r_buff<0d0) stop 'cutoff_r_buff must be nonnegative.'
+
 #ifdef USE_FFTW
 #else
     if(yn_fftw=='y') then
