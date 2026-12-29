@@ -82,8 +82,8 @@ subroutine init_ps(lg,mg,system,info,fg,poisson,pp,ppg,Vpsl)
   hgs = system%Hgs
 
   flag_cuboid = .true.
-  if( abs(al(1,2)).ge.1d-10 .or. abs(al(1,3)).ge.1d-10.or. &
-         abs(al(2,3)).ge.1d-10 )  flag_cuboid=.false.
+  if( abs(al(1,2)).ge.1d-10 .or. abs(al(1,3)).ge.1d-10 .or. abs(al(2,3)).ge.1d-10 .or. &
+      abs(al(2,1)).ge.1d-10 .or. abs(al(3,1)).ge.1d-10 .or. abs(al(3,2)).ge.1d-10 )  flag_cuboid=.false.
 
   if( flag_cuboid ) then
      rps_max   = maxval( pp%rps(:)) + 1.5d0*maxval(hgs) + 1d-2
