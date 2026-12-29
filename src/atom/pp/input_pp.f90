@@ -44,7 +44,7 @@ subroutine input_pp(pp,hx,hy,hz)
   real(8),intent(in) :: hx,hy,hz
   integer :: ik,l,i,l0,ll,nprj,i1,nr
   real(8) :: rrc(0:pp%lmax0)
-  real(8) :: r1
+  real(8) :: r1,rps_unmasked
   real(8),allocatable :: rhor_nlcc(:,:)   !zero in radial index for taking derivative
   character(256) :: ps_file
   logical,allocatable :: flag_nlcc_element(:)
@@ -225,9 +225,13 @@ subroutine input_pp(pp,hx,hy,hz)
 
       pp%upp_f(:,:,ik)=pp%upp(:,:)
       if (yn_psmask == 'y') then
+        rps_unmasked = pp%rps(ik)
         call making_ps_with_masking(pp,hx,hy,hz,ik, &
                                     rhor_nlcc,flag_nlcc_element)
-        if ( flag_so ) call making_ps_with_masking_so( pp,hx,hy,hz,ik )
+        if ( flag_so ) then
+          pp%rps(ik) = rps_unmasked ! ps_masking enlarges rps at each call
+          call making_ps_with_masking_so( pp,hx,hy,hz,ik )
+        end if
         if (.not. quiet) then
         write(*,*) 'Following quantities are modified by masking procedure'
         write(*,*) 'Rps(ik), NRps(ik) =',pp%rps(ik), pp%nrps(ik)
