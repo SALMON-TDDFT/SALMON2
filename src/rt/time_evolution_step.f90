@@ -127,7 +127,7 @@ SUBROUTINE time_evolution_step(Mit,itotNtime,itt,lg,mg,system,rt,info,stencil,xc
       if(propagator == 'middlepoint'.or.propagator=='hse_taylor4') then
         system%vec_Ac(1:3) = 0.5d0* (rt%Ac_tot(1:3,itt)+rt%Ac_tot(1:3,itt-1))
       else if(propagator == 'aetrs') then
-        system%vec_Ac(1:3) = rt%Ac_tot(1:3,itt)
+        system%vec_Ac(1:3) = rt%Ac_tot(1:3,itt-1)
       else
         stop 'invalid propagator'
       end if
@@ -254,6 +254,14 @@ SUBROUTINE time_evolution_step(Mit,itotNtime,itt,lg,mg,system,rt,info,stencil,xc
 
 ! result
 
+  ! Use endpoint A for observables. AETRS already set it for the second half step.
+  if(iperiodic==3 .and. .not.singlescale%flag_use) then
+    if(propagator=='middlepoint'.or.propagator=='hse_taylor4') then
+      system%vec_Ac(1:3) = rt%Ac_tot(1:3,itt)
+      if(yn_jm=='n') call update_kvector_nonlocalpt(info%ik_s,info%ik_e,system,ppg)
+    end if
+  end if
+
   call timer_begin(LOG_CALC_PROJECTION)
   if(projection_option/='no' .and. (itt==1.or.itt==itotNtime.or.mod(itt,out_projection_step)==0)) then
     call projection(itt,ofl,dt,mg,system,info,stencil,V_local,ppg,spsi_out,energy,rt)
@@ -292,12 +300,6 @@ SUBROUTINE time_evolution_step(Mit,itotNtime,itt,lg,mg,system,rt,info,stencil,xc
       call timer_end(LOG_CALC_SINGLESCALE)
     else
       call timer_begin(LOG_CALC_CURRENT)
-      system%vec_Ac(1:3) = rt%Ac_tot(1:3,itt)
-      ! Propagation uses midpoint A; current uses endpoint A. Refresh both
-      ! kinetic and nonlocal phases for the validated HSE laser path as well.
-      if (propagator=='hse_taylor4') then
-        if(yn_jm=='n') call update_kvector_nonlocalpt(info%ik_s,info%ik_e,system,ppg)
-      end if
       call calc_current(system,mg,stencil,info,srg,spsi_out,ppg,curr_e_tmp(1:3,1:nspin))
       spsi_out%update_zwf_overlap = .true.
       call calc_emfields(itt,nspin,curr_e_tmp(1:3,1:nspin),rt)
@@ -524,8 +526,8 @@ contains
     end if
   case(3)
     if(.not.singlescale%flag_use) then
-      system%vec_Ac(1:3) = rt%Ac_ext(1:3,itt+1) + 2d0*rt%Ac_ind(1:3,itt) - rt%Ac_ind(1:3,itt-1)
-      system%vec_Ac_ext(1:3) = rt%Ac_ext(1:3,itt+1)
+      system%vec_Ac(1:3) = rt%Ac_tot(1:3,itt)
+      system%vec_Ac_ext(1:3) = rt%Ac_ext(1:3,itt)
       call update_kvector_nonlocalpt(info%ik_s,info%ik_e,system,ppg)
     end if
   end select
