@@ -59,18 +59,20 @@ contains
     integer,parameter :: max_loop=1000000, max_array_size = 16
     integer :: loop,i,j,k,l,ir,ic,nr,l0,ll
     integer,allocatable :: lo(:),no(:)
+    real(8),allocatable :: jo(:) ! j of each projector
     character(100) :: cbuf, ckey
     integer :: norb,nrr,nsize,ltmp,columns
     real(8) :: Zps,r,dx,x1,x
     real(8),allocatable :: rr(:),rx(:),vql(:),cdc(:),cdd(:)
     real(8),allocatable :: viod(:,:),anorm(:),Dij(:,:),work(:)
-    logical :: flag_spin_orb = .false.
+    logical :: flag_spin_orb
     integer,allocatable :: i2l(:)
 
     write(*,'(a40," read_ps_upf_ver201")') repeat("-",40)
 
     nrr=0
     norb=0
+    flag_spin_orb=.false.
 
     do loop=1,max_loop
 
@@ -285,9 +287,13 @@ contains
 
           flag_spin_orb = .true.
 
+          allocate( jo(norb) )
           do j=1,norb
-             read(g,*) cbuf
-             write(*,*) j, lo(j),cbuf
+             read(g,'(a)') cbuf
+             i = index( cbuf, 'jjj="' )
+             if( i == 0 ) stop 'jjj is not found in PP_SPIN_ORB (stop@read_ps_upf)'
+             read(cbuf(i+5:index(cbuf(i+5:),'"')+i+3),*) jo(j)
+             write(*,*) j, lo(j), jo(j)
           end do
 
        end if
@@ -314,19 +320,12 @@ contains
     end if
 
     if( flag_spin_orb )then
-       allocate( i2l(norb) ); i2l=0
-       i=0
-       l0=0
-       do ll=0,pp%mlps(ik)
-       do l=l0,l0+pp%nproj(ll,ik)-1
-          i=i+1
-          i2l(i)=l
-          if( ll > 0 )then
-             i=i+1
-             i2l(i)=l
-          end if
-       end do
-       l0=l
+       ! The n-th projectors of j=l+1/2 and j=l-1/2 share one index.
+       allocate( i2l(norb) )
+       do i=1,norb
+          k = count( lo(1:i-1) == lo(i) .and. abs(jo(1:i-1)-jo(i)) < 0.1d0 )
+          if( k >= pp%nproj(lo(i),ik) ) stop 'the two j of a shell have different numbers of projectors (stop@read_ps_upf)'
+          i2l(i) = sum( pp%nproj(0:lo(i)-1,ik) ) + k
        end do
     end if
 
@@ -334,7 +333,7 @@ contains
        pp%anorm(:,ik)=0.0d0
        do i=1,norb
           l=i2l(i)
-          if( pp%anorm(l,ik) == 0.0d0 )then
+          if( jo(i) > lo(i) )then ! anorm, vpp: j=l+1/2;  anorm_so, vpp_so: j=l-1/2
              pp%anorm(l,ik)=anorm(i)
           else
              pp%anorm_so(l,ik)=anorm(i)
@@ -362,7 +361,7 @@ contains
           pp%vpp(:,:)=0.0d0
           do i=1,norb
              l=i2l(i)
-             if( all(pp%vpp(:,l)==0.0d0) )then
+             if( jo(i) > lo(i) )then
                 do j=1,nrr
                    pp%vpp(j-1,l) = sqrt(0.5d0)*viod(j,i)
                 end do
@@ -398,7 +397,7 @@ contains
           pp%vpp(:,:)=0.0d0
           do i=1,norb
              l=i2l(i)
-             if( all(pp%vpp(:,l)==0.0d0) )then
+             if( jo(i) > lo(i) )then
                 do j=1,nrr
                    pp%vpp(j,l) = sqrt(0.5d0)*viod(j,i)
                 end do
