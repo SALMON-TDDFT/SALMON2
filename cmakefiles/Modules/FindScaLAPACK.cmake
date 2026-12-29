@@ -55,7 +55,7 @@ set(ScaLAPACK_FOUND FALSE)
 
 # TODO: move this stuff to separate module
 
-macro(Check_Lapack_Libraries LIBRARIES _prefix _name _flags _list _blas _threads)
+macro(Check_ScaLAPACK_Libraries LIBRARIES _prefix _name _flags _list _blas _threads)
   # This macro checks for the existence of the combination of fortran libraries
   # given by _list.  If the combination is found, this macro checks (using the
   # Check_Fortran_Function_Exists macro) whether can link against that library
@@ -161,7 +161,7 @@ if(LAPACK_FOUND)
   if (BLA_VENDOR STREQUAL "Generic" OR
       BLA_VENDOR STREQUAL "All")
     if ( NOT ScaLAPACK_LIBRARIES )
-      check_lapack_libraries(
+      check_scalapack_libraries(
         ScaLAPACK_LIBRARIES
         ScaLAPACK
         pcheevx
@@ -170,6 +170,23 @@ if(LAPACK_FOUND)
         "${LAPACK_LIBRARIES}"
         ""
         )
+    endif ()
+
+    # Debian and Ubuntu provide a separately named Open MPI ScaLAPACK library.
+    if (NOT ScaLAPACK_LIBRARIES AND MPI_Fortran_COMPILER)
+      execute_process(COMMAND "${MPI_Fortran_COMPILER}" --showme:version
+                      OUTPUT_VARIABLE _scalapack_mpi_version ERROR_QUIET)
+      if (_scalapack_mpi_version MATCHES "Open MPI")
+        check_scalapack_libraries(
+          ScaLAPACK_LIBRARIES
+          ScaLAPACK
+          pcheevx
+          ""
+          "scalapack-openmpi"
+          "${LAPACK_LIBRARIES}"
+          ""
+          )
+      endif ()
     endif ()
   endif ()
 
@@ -202,7 +219,7 @@ if(LAPACK_FOUND)
 
       # First try empty lapack libs
       if (NOT ${_LIBRARIES})
-        check_lapack_libraries(
+        check_scalapack_libraries(
           ${_LIBRARIES}
           ScaLAPACK
           ${ScaLAPACK_mkl_SEARCH_SYMBOL}
@@ -215,7 +232,7 @@ if(LAPACK_FOUND)
       # Then try the search libs
       foreach (IT ${ScaLAPACK_SEARCH_LIBS})
         if (NOT ${_LIBRARIES})
-          check_lapack_libraries(
+          check_scalapack_libraries(
             ${_LIBRARIES}
             ScaLAPACK
             ${ScaLAPACK_mkl_SEARCH_SYMBOL}
