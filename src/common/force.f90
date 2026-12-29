@@ -236,7 +236,10 @@ contains
        
        if(yn_periodic=='n') then
          rtmp = 2d0 * system%rocc(io,ik,ispin) * system%wtk(ik) * system%Hvol
+#if defined(USE_OPENACC) || !defined(__NVCOMPILER_LLVM__)
+! NVIDIA compiler crashes with nested omp parallel clause, as in the nonlocal part below.
 !$omp parallel do collapse(2) private(iz,iy,ix,w,rtmp2)
+#endif
          do iz=mg%is(3),mg%ie(3)
          do iy=mg%is(2),mg%ie(2)
          do ix=mg%is(1),mg%ie(1)
@@ -246,7 +249,9 @@ contains
          enddo
          enddo
          enddo
+#if defined(USE_OPENACC) || !defined(__NVCOMPILER_LLVM__)
 !$omp end parallel do
+#endif
        end if
 
        ! nonlocal part
