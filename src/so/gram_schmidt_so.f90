@@ -70,6 +70,7 @@ contains
     use pack_unpack, only: copy_data
     use communication, only: comm_bcast, comm_summation
 #ifdef USE_OPENACC
+    use cudafor, only: cudaDeviceSynchronize
     use cublas, only: cublaszgemm
 #endif
     implicit none
@@ -98,6 +99,9 @@ contains
                             lbound(wf%zwf,4):ubound(wf%zwf,4), wfi%numo_max)
     complex(8) :: umat(wfi%numo_max,wfi%numo), umat_tmp(wfi%numo_max,wfi%numo)
     complex(8) :: ZDOTC
+#ifdef USE_OPENACC
+    integer :: istat
+#endif
 
     m4 = lbound(wf%zwf,4); n4 = ubound(wf%zwf,4)
     nsize_rg_so = (rg%ie(1)-rg%is(1)+1)*(rg%ie(2)-rg%is(2)+1)*(rg%ie(3)-rg%is(3)+1)*(n4-m4+1)
@@ -241,11 +245,14 @@ contains
                     wf_block_send(:,:,:,:,1:numo3_0) = wf_block(:,:,:,:,io2_s:io2_s-1+numo3_0)
                     wf_block1(:,:,:,:,1:numo3_1) = wf_block(:,:,:,:,io2_s+numo3_0:io2_e)
 #ifdef USE_OPENACC
-!$acc data copyin(wf_block_send, wf_block1) copyout(umat_tmp)
+!$acc data copyin(wf_block_send, wf_block1) copy(umat_tmp)
+!$acc host_data use_device(wf_block_send, wf_block1, umat_tmp)
                     call cublaszgemm(TRANSA, TRANSB, numo3_0, numo3_1, nsize_rg_so,  &
                         &  one*sys%hvol, wf_block_send, nsize_rg_so,  &
                         &                wf_block1, nsize_rg_so,  &
                         &          zero, umat_tmp, wfi%numo_max)
+!$acc end host_data
+                    istat = cudaDeviceSynchronize()
 !$acc end data
 #else
                     call zgemm(TRANSA, TRANSB, numo3_0, numo3_1, nsize_rg_so,  &
@@ -261,11 +268,14 @@ contains
                     end if
 
 #ifdef USE_OPENACC
-!$acc data copyin(wf_block_send, umat) copyout(wf_block1)
+!$acc data copyin(wf_block_send, umat) copy(wf_block1)
+!$acc host_data use_device(wf_block_send, umat, wf_block1)
                     call cublaszgemm(TRANSB, TRANSB, nsize_rg_so, numo3_1, numo3_0,  &
                       &         - one, wf_block_send, nsize_rg_so,  &
                       &                umat, wfi%numo_max,  &
                       &           one, wf_block1, nsize_rg_so)
+!$acc end host_data
+                    istat = cudaDeviceSynchronize()
 !$acc end data
 #else
                     call zgemm(TRANSB, TRANSB, nsize_rg_so, numo3_1, numo3_0,  &
@@ -284,11 +294,14 @@ contains
                   wf_block_send(:,:,:,:,1:numo2_0) = wf_block(:,:,:,:,io1_s:io1_s-1+numo2_0)
                   wf_block1(:,:,:,:,1:numo2_1) = wf_block(:,:,:,:,io1_s+numo2_0:io1_e)
 #ifdef USE_OPENACC
-!$acc data copyin(wf_block_send, wf_block1) copyout(umat_tmp)
+!$acc data copyin(wf_block_send, wf_block1) copy(umat_tmp)
+!$acc host_data use_device(wf_block_send, wf_block1, umat_tmp)
                   call cublaszgemm(TRANSA, TRANSB, numo2_0, numo2_1, nsize_rg_so,  &
                       &  one*sys%hvol, wf_block_send, nsize_rg_so,  &
                       &                wf_block1, nsize_rg_so,  &
                       &          zero, umat_tmp, wfi%numo_max)
+!$acc end host_data
+                  istat = cudaDeviceSynchronize()
 !$acc end data
 #else
                   call zgemm(TRANSA, TRANSB, numo2_0, numo2_1, nsize_rg_so,  &
@@ -304,11 +317,14 @@ contains
                   end if
 
 #ifdef USE_OPENACC
-!$acc data copyin(wf_block_send, umat) copyout(wf_block1)
+!$acc data copyin(wf_block_send, umat) copy(wf_block1)
+!$acc host_data use_device(wf_block_send, umat, wf_block1)
                   call cublaszgemm(TRANSB, TRANSB, nsize_rg_so, numo2_1, numo2_0,  &
                     &         - one, wf_block_send, nsize_rg_so,  &
                     &                umat, wfi%numo_max,  &
                     &           one, wf_block1, nsize_rg_so)
+!$acc end host_data
+                  istat = cudaDeviceSynchronize()
 !$acc end data
 #else
                   call zgemm(TRANSB, TRANSB, nsize_rg_so, numo2_1, numo2_0,  &
@@ -329,11 +345,14 @@ contains
                 wf_block1(:,:,:,:,1:numo1_1) = wf_block(:,:,:,:,io0_s+numo1_0:io0_e)
 
 #ifdef USE_OPENACC
-!$acc data copyin(wf_block_send, wf_block1) copyout(umat_tmp)
+!$acc data copyin(wf_block_send, wf_block1) copy(umat_tmp)
+!$acc host_data use_device(wf_block_send, wf_block1, umat_tmp)
                 call cublaszgemm(TRANSA, TRANSB, numo1_0, numo1_1, nsize_rg_so,  &
                     &  one*sys%hvol, wf_block_send, nsize_rg_so,  &
                     &                wf_block1, nsize_rg_so,  &
                     &          zero, umat_tmp, wfi%numo_max)
+!$acc end host_data
+                istat = cudaDeviceSynchronize()
 !$acc end data
 #else
                 call zgemm(TRANSA, TRANSB, numo1_0, numo1_1, nsize_rg_so,  &
@@ -349,11 +368,14 @@ contains
                 end if
 
 #ifdef USE_OPENACC
-!$acc data copyin(wf_block_send, umat) copyout(wf_block1)
+!$acc data copyin(wf_block_send, umat) copy(wf_block1)
+!$acc host_data use_device(wf_block_send, umat, wf_block1)
                 call cublaszgemm(TRANSB, TRANSB, nsize_rg_so, numo1_1, numo1_0,  &
                   &         - one, wf_block_send, nsize_rg_so,  &
                   &                umat, wfi%numo_max,  &
                   &           one, wf_block1, nsize_rg_so)
+!$acc end host_data
+                istat = cudaDeviceSynchronize()
 !$acc end data
 #else
                 call zgemm(TRANSB, TRANSB, nsize_rg_so, numo1_1, numo1_0,  &
@@ -378,11 +400,14 @@ contains
           umat_tmp=0.d0
           if( wfi%id_o > m )then
 #ifdef USE_OPENACC
-!$acc data copyin(wf_block_send(:,:,:,:,1),wf_block(:,:,:,:,1)) copyout(umat_tmp)
+!$acc data copyin(wf_block_send,wf_block) copy(umat_tmp)
+!$acc host_data use_device(wf_block_send, wf_block, umat_tmp)
             call cublaszgemm(TRANSA, TRANSB, wfi%numo_max, wfi%numo, nsize_rg_so,  &
-              &   one*sys%hvol, wf_block_send(:,:,:,:,1), nsize_rg_so,  &
-              &                wf_block(:,:,:,:,1), nsize_rg_so,  &
+              &   one*sys%hvol, wf_block_send, nsize_rg_so,  &
+              &                wf_block, nsize_rg_so,  &
               &          zero, umat_tmp, wfi%numo_max )
+!$acc end host_data
+            istat = cudaDeviceSynchronize()
 !$acc end data
 #else
             call zgemm(TRANSA, TRANSB, wfi%numo_max, wfi%numo, nsize_rg_so,  &
@@ -398,11 +423,14 @@ contains
             end if
 
 #ifdef USE_OPENACC
-!$acc data copyin(wf_block_send(:,:,:,:,1),umat) copyout(wf_block(:,:,:,:,1))
+!$acc data copyin(wf_block_send,umat) copy(wf_block)
+!$acc host_data use_device(wf_block_send, umat, wf_block)
             call cublaszgemm(TRANSB, TRANSB, nsize_rg_so, wfi%numo, wfi%numo_max,  &
-              &         - one, wf_block_send(:,:,:,:,1), nsize_rg_so,  &
+              &         - one, wf_block_send, nsize_rg_so,  &
               &                umat, wfi%numo_max,  &
-              &           one, wf_block(:,:,:,:,1), nsize_rg_so)
+              &           one, wf_block, nsize_rg_so)
+!$acc end host_data
+            istat = cudaDeviceSynchronize()
 !$acc end data
 #else
             call zgemm(TRANSB, TRANSB, nsize_rg_so, wfi%numo, wfi%numo_max,  &
