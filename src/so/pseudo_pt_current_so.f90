@@ -24,6 +24,7 @@ module pseudo_pt_current_so
   public :: calc_current_nonlocal_so
   public :: calc_current_nonlocal_rdivided_so
   public :: calc_spin_current_nonlocal
+  public :: calc_spin_current_nonlocal_rdivided
 
 contains
 
@@ -366,5 +367,63 @@ contains
     jspin(3,3) = j3_z
     return
   end subroutine calc_spin_current_nonlocal
+
+
+  ! calc_spin_current_nonlocal on a divided grid: the projection is summed over icomm_r, and the caller
+  ! sums jspin over icomm_r, in which jspin is linear through the local part uVpsi_r.
+  subroutine calc_spin_current_nonlocal_rdivided( jspin, psi, ppg, is_array, ie_array, ik, icomm_r )
+    use structures, only: s_pp_grid
+    use communication, only: comm_summation
+    implicit none
+    real(8)   ,intent(out) :: jspin(3,0:3)
+    integer   ,intent(in)  :: is_array(3),ie_array(3),ik,icomm_r
+    complex(8),intent(in)  :: psi(is_array(1):ie_array(1),   &
+                                  is_array(2):ie_array(2),   &
+                                  is_array(3):ie_array(3),2)
+    type(s_pp_grid),intent(in) :: ppg
+    !
+    integer :: Nlma,ilma,ia,j,jx,jy,jz,i
+    complex(8),parameter :: zero=(0.0d0,0.0d0),zi=(0.0d0,1.0d0)
+    complex(8) :: eu,ed,pu,pd,sig(0:3)
+    complex(8),allocatable :: uVpsi0_l(:),uVpsi0(:),uVpsi_r(:,:,:)
+
+    Nlma = size(ppg%ia_tbl_so)
+    allocate( uVpsi0_l(Nlma), uVpsi0(Nlma), uVpsi_r(3,0:3,Nlma) )
+
+!$omp parallel do default(shared) private(ilma,ia,j,jx,jy,jz,eu,ed,pu,pd,sig,i)
+    do ilma=1,Nlma
+       ia=ppg%ia_tbl_so(ilma)
+       uVpsi0_l(ilma) = zero
+       uVpsi_r(:,:,ilma) = zero
+       do j=1,ppg%mps(ia)
+          jx = ppg%jxyz(1,j,ia)
+          jy = ppg%jxyz(2,j,ia)
+          jz = ppg%jxyz(3,j,ia)
+          eu = conjg(ppg%zekr_uV_so(j,ilma,ik,1,1))
+          ed = conjg(ppg%zekr_uV_so(j,ilma,ik,2,1))
+          pu = psi(jx,jy,jz,1)
+          pd = psi(jx,jy,jz,2)
+          sig(0) = eu * pu + ed * pd
+          sig(1) = eu * pd + ed * pu
+          sig(2) = -zi* ( eu * pd - ed * pu )
+          sig(3) = eu * pu - ed * pd
+          uVpsi0_l(ilma) = uVpsi0_l(ilma) + sig(0)
+          do i=1,3
+             uVpsi_r(i,:,ilma) = uVpsi_r(i,:,ilma) + ppg%rxyz(i,j,ia) * sig(:)
+          end do
+       end do
+       uVpsi0_l(ilma) = uVpsi0_l(ilma) * ppg%rinv_uvu_so(ilma)
+    end do
+
+    call comm_summation(uVpsi0_l,uVpsi0,Nlma,icomm_r)
+
+    jspin = 0d0
+    do ilma=1,Nlma
+       jspin(:,:) = jspin(:,:) + 2d0* aimag( conjg(uVpsi_r(:,:,ilma))*uVpsi0(ilma) )
+    end do
+
+    deallocate( uVpsi0_l, uVpsi0, uVpsi_r )
+    return
+  end subroutine calc_spin_current_nonlocal_rdivided
 
 end module pseudo_pt_current_so
