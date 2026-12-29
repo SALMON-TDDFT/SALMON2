@@ -2134,7 +2134,7 @@ end subroutine read_rtdata
 subroutine distributed_rw_wavefunction(iodir,lg,mg,system,info,spsi,mk,mo,if_real_orbital,rw_mode)
   use structures, only: s_rgrid, s_dft_system, s_parallel_info, s_orbital, &
   &                     allocate_orbital_real, deallocate_orbital
-  use salmon_global, only: yn_periodic,method_wf_distributor,nblock_wf_distribute
+  use salmon_global, only: method_wf_distributor,nblock_wf_distribute
   use mpi
   implicit none
   character(*),            intent(in)    :: iodir
@@ -2199,10 +2199,7 @@ contains
 
     ! create MPI_Type (Window) of global wave function
     gsize  = [lg%ie(1:3) - lg%is(1:3) + 1, system%nspin, mo,        mk,        1]
-    lstart = [mg%is(1:3)                 , 1,            info%io_s, info%ik_s, 1] - 1
-    if (yn_periodic == 'n') then
-      lstart(1:3) = lstart(1:3) + lg%num(1:3)/2
-    end if
+    lstart = [mg%is(1:3) - lg%is(1:3) + 1, 1,            info%io_s, info%ik_s, 1] - 1
 
     MPI_CHECK(MPI_Type_create_subarray(7, gsize, lsize, lstart, MPI_ORDER_FORTRAN, source_type, global_type, ierr))
     MPI_CHECK(MPI_Type_commit(global_type, ierr))
@@ -2273,10 +2270,7 @@ contains
 
     ! create MPI_Type (Window) of global wave function
     gsize  = [lg%ie(1:3) - lg%is(1:3) + 1, system%nspin, 1, 1, 1]
-    lstart = [mg%is(1:3)                 , 1,            1, 1, 1] - 1
-    if (yn_periodic == 'n') then
-      lstart(1:3) = lstart(1:3) + lg%num(1:3)/2
-    end if
+    lstart = [mg%is(1:3) - lg%is(1:3) + 1, 1,            1, 1, 1] - 1
 
     MPI_CHECK(MPI_Type_create_subarray(7, gsize, lsize, lstart, MPI_ORDER_FORTRAN, source_type, global_type, ierr))
     MPI_CHECK(MPI_Type_commit(global_type, ierr))
