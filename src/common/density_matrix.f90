@@ -289,6 +289,7 @@ contains
     ! into one packed matrix (4x zpseudo's) so a single GEMM returns all four.
     integer, parameter :: cur_io_block = 64
     integer,                     save :: cur_max_nproj = -1
+    integer,                     save :: cur_nps = -1
     integer,                     save :: cur_norb = 0
     integer,    allocatable,     save :: cur_nproj_atom(:), cur_l2g(:,:)
     complex(8), allocatable,     save :: cur_zekr4(:,:,:), cur_wf(:,:,:), cur_out(:,:,:)
@@ -314,7 +315,7 @@ contains
 
     call timer_begin(LOG_CURRENT_CALC_UVPSI_RDIVIDED)
     if (info%if_divide_rspace .and. yn_jm=='n' .and. .not. yn_spinorbit=='y') then
-#if !defined(USE_OPENACC)
+#if !(defined(USE_OPENACC) && defined(USE_GEMM))
       call calc_uVpsi_rdivided(nspin,info,ppg,psi,uVpsibox,uVpsibox2)
       allocate(uVpsi(ppg%Nlma))
 #endif
@@ -393,6 +394,19 @@ contains
       if ( yn_jm == 'n' ) then
         if ( yn_spinorbit=='y' ) then
           call timer_begin(LOG_CURRENT_SO_NONLOCAL)
+          if ( info%if_divide_rspace ) then
+!$acc exit data copyout(jx,jy,jz)
+          do ik=info%ik_s,info%ik_e
+          do io=info%io_s,info%io_e
+            call calc_current_nonlocal_rdivided_so &
+                 ( wrk3,psi%zwf(:,:,:,:,io,ik,im),ppg,mg%is_array,mg%ie_array,ik,info%icomm_r )
+            wrk4 = wrk3 * system%rocc(io,ik,ispin) * system%wtk(ik)
+            jx = jx + wrk4(1)
+            jy = jy + wrk4(2)
+            jz = jz + wrk4(3)
+          end do
+          end do
+          else
 !$acc kernels copyin(ispin,im) copy(jx,jy,jz)
 !$acc loop gang private(ik,io,wrk3,wrk4) reduction(+:jx,jy,jz) collapse(2) independent
           do ik=info%ik_s,info%ik_e
@@ -407,6 +421,7 @@ contains
           end do
 !$acc end kernels
 !$acc exit data copyout(jx,jy,jz)
+          end if
           call timer_end(LOG_CURRENT_SO_NONLOCAL)
         else ! yn_spinorbit=='y'
 #if defined(USE_GEMM)
@@ -448,6 +463,19 @@ contains
               allocate(cur_dev_g2(cur_max_nproj, cur_norb, cur_natom))
             end if
             cur_stat = cublasCreate(cur_handle)
+            cur_nps = ppg%nps
+          end if
+
+          ! ppg%nps can change when ions move.
+          if (cur_nps /= ppg%nps) then
+!$acc exit data delete(cur_zekr4,cur_wf) finalize
+            deallocate(cur_zekr4, cur_wf)
+            allocate(cur_zekr4(ppg%nps, 4*cur_max_nproj, cur_natom))
+            allocate(cur_wf   (ppg%nps, cur_io_block,    cur_natom))
+            cur_zekr4 = (0d0,0d0)
+            cur_wf    = (0d0,0d0)
+!$acc enter data copyin(cur_zekr4,cur_wf)
+            cur_nps = ppg%nps
           end if
           cur_np4 = 4*cur_max_nproj
           ! cublas must share OpenACC's stream, or the reduction reads the GEMM early.
@@ -465,6 +493,11 @@ contains
                 cur_zekr4(cur_j, cur_p +   cur_max_nproj, cur_ia) = cur_z * ppg%Rxyz(1,cur_j,cur_ia)
                 cur_zekr4(cur_j, cur_p + 2*cur_max_nproj, cur_ia) = cur_z * ppg%Rxyz(2,cur_j,cur_ia)
                 cur_zekr4(cur_j, cur_p + 3*cur_max_nproj, cur_ia) = cur_z * ppg%Rxyz(3,cur_j,cur_ia)
+              else
+                cur_zekr4(cur_j, cur_p,                   cur_ia) = (0d0,0d0)
+                cur_zekr4(cur_j, cur_p +   cur_max_nproj, cur_ia) = (0d0,0d0)
+                cur_zekr4(cur_j, cur_p + 2*cur_max_nproj, cur_ia) = (0d0,0d0)
+                cur_zekr4(cur_j, cur_p + 3*cur_max_nproj, cur_ia) = (0d0,0d0)
               end if
             end do
             end do
@@ -532,6 +565,21 @@ contains
             end if
           end do
 #else
+          if (info%if_divide_rspace) then
+          ! a projector may span several subdomains: use the summed <uV|psi> on the host
+!$acc update self(jx,jy,jz)
+            do ik=info%ik_s,info%ik_e
+            do io=info%io_s,info%io_e
+              uVpsi(:) = uVpsibox2(ispin,io,ik,im,:)
+              call calc_current_nonlocal_rdivided(wrk3,psi%zwf(:,:,:,ispin,io,ik,im),ppg,mg%is_array,mg%ie_array,ik,uVpsi)
+              wrk4 = wrk3 * system%rocc(io,ik,ispin) * system%wtk(ik)
+              jx = jx + wrk4(1)
+              jy = jy + wrk4(2)
+              jz = jz + wrk4(3)
+            end do
+            end do
+!$acc update device(jx,jy,jz)
+          else
 !$acc kernels copyin(ispin,im)
 !$acc loop gang private(ik,io,wrk3,wrk4) reduction(+:jx,jy,jz) collapse(2) independent
           do ik=info%ik_s,info%ik_e
@@ -544,6 +592,7 @@ contains
           end do
           end do
 !$acc end kernels
+          end if
 #endif
 !$acc exit data copyout(jx,jy,jz)
         end if ! yn_spinorbit=='y'
@@ -560,7 +609,8 @@ contains
 !$omp             private(ik,io,kAc,wrk1,wrk2,wrk3,uVpsi) &
 !$omp             shared(info,system,mg,stencil,ppg,psi,uVpsibox2,BT,im,ispin,yn_jm) &
 !$omp             shared(yn_spinorbit) &
-!$omp             reduction(+:wrk4) if(current_omp_mode)
+!$omp             reduction(+:wrk4) &
+!$omp             if(current_omp_mode .and. .not.(info%if_divide_rspace .and. yn_spinorbit=='y'))
       do ik=info%ik_s,info%ik_e
       do io=info%io_s,info%io_e
 
@@ -611,7 +661,7 @@ contains
     end do
 
     if (info%if_divide_rspace .and. yn_jm=='n' .and. .not. yn_spinorbit=='y') then
-#if !defined(USE_OPENACC)
+#if !(defined(USE_OPENACC) && defined(USE_GEMM))
       deallocate(uVpsibox,uVpsibox2,uVpsi)
 #endif
     end if
