@@ -6,19 +6,23 @@ module noncollinear_module
   public :: calc_dm_noncollinear
   public :: rot_dm_noncollinear
   public :: rot_vxc_noncollinear
+  public :: vxc_rho_noncollinear
   public :: op_xc_noncollinear
   public :: calc_magnetization
   public :: calc_magnetization_micro
   public :: calc_magnetization_decomposed
   public :: calc_spin_current
   public :: simple_mixing_so
+  public :: save_vxc_noncollinear, average_vxc_noncollinear
 
   complex(8),allocatable :: den_mat(:,:,:,:,:)
   complex(8),allocatable :: vxc_mat(:,:,:,:,:)
+  real(8),allocatable :: vxc_loc(:,:,:,:) ! Vxc in the local spin frame
   complex(8),allocatable :: old_mat(:,:,:)
   complex(8),parameter :: zero=(0.0d0,0.0d0), zi=(0.0d0,1.0d0)
   real(8),allocatable :: rot_ang(:,:,:,:)
   complex(8),allocatable :: dmat_old(:,:,:,:,:) ! for mixing of GS
+  complex(8),allocatable :: vxc_mat_start(:,:,:,:,:) ! vxc_mat at the start of a predictor-corrector step
 
 contains
 
@@ -174,6 +178,7 @@ contains
        m2=mg%is(2); n2=mg%ie(2)
        m3=mg%is(3); n3=mg%ie(3)
        allocate( vxc_mat(m1:n1,m2:n2,m3:n3,2,2) )
+       allocate( vxc_loc(m1:n1,m2:n2,m3:n3,2) )
     end if
     vxc_mat=zero
 
@@ -189,6 +194,9 @@ contains
 
        phi = rot_ang(ix,iy,iz,1)
        theta = rot_ang(ix,iy,iz,2)
+
+       vxc_loc(ix,iy,iz,1) = Vxc(1)%f(ix,iy,iz)
+       vxc_loc(ix,iy,iz,2) = Vxc(2)%f(ix,iy,iz)
 
        vxc_0 = 0.5d0*( Vxc(1)%f(ix,iy,iz) + Vxc(2)%f(ix,iy,iz) )
        vxc_1 = 0.5d0*( Vxc(1)%f(ix,iy,iz) - Vxc(2)%f(ix,iy,iz) )
@@ -209,6 +217,29 @@ contains
     Vxc(2)%f=0.0d0
 
   end subroutine rot_vxc_noncollinear
+
+
+  function vxc_rho_noncollinear( rho, mg ) result(s)
+    use structures, only : s_rgrid, s_scalar
+    implicit none
+    type(s_scalar),intent(in) :: rho(2)
+    type(s_rgrid),intent(in) :: mg
+    real(8) :: s
+    integer :: ix,iy,iz,is
+
+    s = 0d0
+!$omp parallel do collapse(4) default(shared) private(is,iz,iy,ix) reduction(+:s)
+    do is=1,2
+    do iz=mg%is(3),mg%ie(3)
+    do iy=mg%is(2),mg%ie(2)
+    do ix=mg%is(1),mg%ie(1)
+       s = s + vxc_loc(ix,iy,iz,is)*rho(is)%f(ix,iy,iz)
+    end do
+    end do
+    end do
+    end do
+
+  end function vxc_rho_noncollinear
 
 
   subroutine op_xc_noncollinear( tpsi, hpsi, info, mg )
@@ -299,6 +330,25 @@ contains
     !$omp end workshare
   
   end subroutine simple_mixing_so
+
+
+  subroutine save_vxc_noncollinear
+    implicit none
+    if ( .not.allocated(vxc_mat) ) return
+    if ( allocated(vxc_mat_start) ) deallocate(vxc_mat_start)
+    allocate( vxc_mat_start, source=vxc_mat )
+  end subroutine save_vxc_noncollinear
+
+
+  ! vxc_mat at the middle of the step: the mean of the saved matrix and the present one.
+  subroutine average_vxc_noncollinear
+    implicit none
+    if ( .not.allocated(vxc_mat_start) ) return
+!$omp workshare
+    vxc_mat = 0.5d0*( vxc_mat_start + vxc_mat )
+!$omp end workshare
+    deallocate(vxc_mat_start)
+  end subroutine average_vxc_noncollinear
 
 
   subroutine calc_magnetization(system,mg,info,m)
