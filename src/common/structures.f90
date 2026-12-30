@@ -97,6 +97,7 @@ module structures
                                      ! right :atom id
     integer,allocatable :: g(:,:)
     integer,allocatable :: npair_bk(:)
+    real(8),allocatable :: rion_list(:,:) ! ion positions the pair list was built at
     integer :: ng_bk, ng_r, ng_s, ng_e
     character(1) :: yn_bookkeep
   end type s_ewald_ion_ion
