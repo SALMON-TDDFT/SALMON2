@@ -17,6 +17,7 @@
 #include "config.h"
 MODULE Total_Energy
 implicit none
+private :: build_ewald_pairs
 
 CONTAINS
 
@@ -25,7 +26,8 @@ CONTAINS
   SUBROUTINE calc_Total_Energy_isolated(system,info,lg,mg,pp,ppg,fg,poisson,rho,Vh,Vxc,rion_update,energy)
     use structures
     use math_constants,only : pi,zi
-    use salmon_global, only: kion, yn_jm, method_poisson, yn_ffte, natom, yn_fix_func, theory
+    use salmon_global, only: kion, yn_jm, method_poisson, yn_ffte, natom, yn_fix_func, theory, yn_spinorbit
+    use noncollinear_module, only: vxc_rho_noncollinear
 #ifdef USE_FFTW
     use salmon_global,only : yn_fftw
 #endif
@@ -44,7 +46,7 @@ CONTAINS
     logical                 ,intent(in) :: rion_update
     type(s_dft_energy)                  :: energy
     !
-    integer :: io,ik,ispin,Nspin
+    integer :: io,ik,ispin,Nspin,nspin_esp
     integer :: ix,iy,iz,ia,ib
     real(8) :: sum1,sum2,Eion,Etot,rr,r(3),g(3),Gd,sysvol,E_wrk(5),E_sum(5)
     real(8) :: etmp
@@ -78,12 +80,14 @@ CONTAINS
       if(yn_jm=='y') energy%E_ion_ion = 0d0
     end if
 
+    nspin_esp = Nspin
+    if(yn_spinorbit=='y') nspin_esp = 1 ! both spin slots hold the same states
     Etot = 0d0
 !$omp parallel do collapse(3) default(none) &
 !$omp          reduction(+:Etot) &
 !$omp          private(ispin,ik,io) &
-!$omp          shared(Nspin,system,energy)
-    do ispin=1,Nspin
+!$omp          shared(nspin_esp,system,energy)
+    do ispin=1,nspin_esp
     do ik=1,system%nk
     do io=1,system%no
       Etot = Etot + system%rocc(io,ik,ispin) * energy%esp(io,ik,ispin)
@@ -252,6 +256,7 @@ CONTAINS
         end do
       end do
     end select
+    if(yn_spinorbit=='y') sum1 = sum1 - vxc_rho_noncollinear(rho,mg)
 
     call timer_end(LOG_TE_ISOLATED_CALC)
 
@@ -277,7 +282,7 @@ CONTAINS
     use structures
     use salmon_math
     use math_constants,only : pi,zi
-    use salmon_global, only: kion,aEwald, cutoff_r, yn_jm, yn_fix_func, theory
+    use salmon_global, only: kion,aEwald, cutoff_r, yn_jm, yn_fix_func, theory, yn_spinorbit
     use communication, only: comm_summation,comm_is_root
     use timer
     use nvtx_wrapper
@@ -293,7 +298,7 @@ CONTAINS
     logical                 ,intent(in) :: rion_update
     type(s_dft_energy)                  :: energy
     !
-    integer :: ix,iy,iz,iia,ia,ib,zps1,zps2,ipair,ispin,ik,io
+    integer :: ix,iy,iz,iia,ia,ib,zps1,zps2,ipair,ispin,ik,io,nspin_esp
     real(8) :: rr,rab(3),r(3),E_tmp,E_tmp_l,g(3),Gd,sysvol,E_wrk(5),E_sum(5)
     real(8) :: E_wrk_local_1,E_wrk_local_2
     real(8) :: etmp
@@ -303,8 +308,10 @@ CONTAINS
     call timer_begin(LOG_TE_PERIODIC_CALC)
 
     if(yn_fix_func=='y' .and. theory(1:3)/='dft') then
+      nspin_esp = system%Nspin
+      if(yn_spinorbit=='y') nspin_esp = 1 ! both spin slots hold the same states
       E_tmp = 0d0
-      do ispin=1,system%Nspin
+      do ispin=1,nspin_esp
       do ik=1,system%nk
       do io=1,system%no
         E_tmp = E_tmp + system%wtk(ik) * system%rocc(io,ik,ispin) * energy%esp(io,ik,ispin)
@@ -591,7 +598,7 @@ CONTAINS
       end do
       end do
 #ifdef USE_OPENACC
-!$acc end parallel
+!$acc end parallel loop
 #else
 !$omp end parallel do
 #endif
@@ -626,7 +633,7 @@ CONTAINS
         end do
       end do
 #ifdef USE_OPENACC
-!$acc end parallel
+!$acc end parallel loop
 #else
 !$omp end parallel do
 #endif
@@ -660,7 +667,7 @@ CONTAINS
         end do
       end do
 #ifdef USE_OPENACC
-!$acc end parallel
+!$acc end parallel loop
 #else
 !$omp end parallel do
 #endif
@@ -689,7 +696,7 @@ CONTAINS
       end do
       end do
 #ifdef USE_OPENACC
-!$acc end kernels
+!$acc end kernels loop
 #else
 !$omp end parallel do
 #endif
@@ -726,7 +733,7 @@ CONTAINS
         end do
       end do
 #ifdef USE_OPENACC
-!$acc end kernels
+!$acc end kernels loop
 #else
 !$omp end parallel do
 #endif
@@ -757,7 +764,7 @@ CONTAINS
         end do
       end do
 #ifdef USE_OPENACC
-!$acc end kernels
+!$acc end kernels loop
 #else
 !$omp end parallel do
 #endif
@@ -783,7 +790,7 @@ CONTAINS
           end do
         end do
 #ifdef USE_OPENACC
-!$acc end kernels
+!$acc end kernels loop
 #else
 !$omp end parallel do
 #endif
@@ -828,11 +835,9 @@ CONTAINS
     type(s_parallel_info),intent(in) :: info
     type(s_ewald_ion_ion) :: ewald
     !
-    integer :: ix,iy,iz,iia,ia,ib,ir,ipair   !,ig
-    integer :: npair_bk_max, npair_bk_loc
-    integer :: nion_mg_l
+    integer :: ir   !,ig
    !integer :: k,irank, nproc, ig_tmp,ig_sum
-    real(8) :: rr,rab(3),r(3) !,g(3),G2
+   !real(8) :: g(3),G2
     real(8) :: r1, cutoff_erfc_r, tmp
 
     !(find cut off length)
@@ -861,110 +866,13 @@ CONTAINS
 900 format(a)
 
     !Book-keeping in ewald(ion-ion)
+    call build_ewald_pairs(system,info,ewald)
 
-    !(check maximum number of pairs and allocate)
-    npair_bk_max = 0
-    nion_mg_l = info%nion_mg
-#ifdef USE_OPENACC
-!$acc kernels loop private(iia,ia,ix,iy,iz,ib,r,rab,rr,npair_bk_loc) reduction(max:npair_bk_max)
-#else
-!$omp parallel do private(iia,ia,ix,iy,iz,ib,r,rab,rr,npair_bk_loc) &
-!$omp             reduction(max:npair_bk_max)
-#endif
-    do iia=1,nion_mg_l
-   !do ia=1,system%nion
-       ia = info%ia_mg(iia)
-       npair_bk_loc = 0
-       do ix=-NEwald,NEwald
-       do iy=-NEwald,NEwald
-       do iz=-NEwald,NEwald
-          do ib=1,system%nion
-             if (ix**2+iy**2+iz**2 == 0 .and. ia == ib) cycle
-             r(1) = ix*system%primitive_a(1,1) + &
-                    iy*system%primitive_a(1,2) + &
-                    iz*system%primitive_a(1,3)
-             r(2) = ix*system%primitive_a(2,1) + &
-                    iy*system%primitive_a(2,2) + &
-                    iz*system%primitive_a(2,3)
-             r(3) = ix*system%primitive_a(3,1) + &
-                    iy*system%primitive_a(3,2) + &
-                    iz*system%primitive_a(3,3)
-             rab(1) = system%Rion(1,ia)-r(1) - system%Rion(1,ib)
-             rab(2) = system%Rion(2,ia)-r(2) - system%Rion(2,ib)
-             rab(3) = system%Rion(3,ia)-r(3) - system%Rion(3,ib)
-             rr = sum(rab(:)**2)
-             if(rr .le. (cutoff_r+cutoff_r_buff)**2) then
-                npair_bk_loc = npair_bk_loc + 1
-             endif
-          end do
-        end do
-        end do
-        end do
-        npair_bk_max = max(npair_bk_max,npair_bk_loc)
-      end do
-#ifdef USE_OPENACC
-!$acc end kernels
-#else
-!$omp end parallel do
-#endif
-
-      ewald%nmax_pair_bk = npair_bk_max
-      ewald%nmax_pair_bk = nint(ewald%nmax_pair_bk * 1.5d0)
-      allocate( ewald%bk(4,ewald%nmax_pair_bk,info%nion_mg) )
-      allocate( ewald%npair_bk(info%nion_mg) )
-
-      if ((.not. quiet) .and. comm_is_root(nproc_id_global)) then
-         write(*,820) " number of ion-ion pair(/atom) used for allocation of bookkeeping=", ewald%nmax_pair_bk
-         write(*,*)"==========="
-820      format(a,i6)
-      endif
-
-    nion_mg_l = info%nion_mg
-#ifdef USE_OPENACC
-!$acc kernels loop private(iia,ia,ipair,ix,iy,iz,ib,r,rab,rr)
-#else
-!$omp parallel do private(iia,ia,ipair,ix,iy,iz,ib,r,rab,rr)
-#endif
-    do iia=1,nion_mg_l
-   !do ia=1,system%nion
-       ia = info%ia_mg(iia)
-       ipair = 0
-       do ix=-NEwald,NEwald
-       do iy=-NEwald,NEwald
-       do iz=-NEwald,NEwald
-          do ib=1,system%nion
-             if (ix**2+iy**2+iz**2 == 0 .and. ia == ib) cycle
-             r(1) = ix*system%primitive_a(1,1) + &
-                    iy*system%primitive_a(1,2) + &
-                    iz*system%primitive_a(1,3)
-             r(2) = ix*system%primitive_a(2,1) + &
-                    iy*system%primitive_a(2,2) + &
-                    iz*system%primitive_a(2,3)
-             r(3) = ix*system%primitive_a(3,1) + &
-                    iy*system%primitive_a(3,2) + &
-                    iz*system%primitive_a(3,3)
-             rab(1) = system%Rion(1,ia)-r(1) - system%Rion(1,ib)
-             rab(2) = system%Rion(2,ia)-r(2) - system%Rion(2,ib)
-             rab(3) = system%Rion(3,ia)-r(3) - system%Rion(3,ib)
-             rr = sum(rab(:)**2)
-             if(rr .le. cutoff_r**2) then
-                ipair = ipair + 1
-                ewald%bk(1,ipair,iia) = ix
-                ewald%bk(2,ipair,iia) = iy
-                ewald%bk(3,ipair,iia) = iz
-                ewald%bk(4,ipair,iia) = ib
-             endif
-          end do
-        end do
-        end do
-        end do
-        ewald%npair_bk(iia) = ipair
-      end do
-#ifdef USE_OPENACC
-!$acc end kernels
-#else
-!$omp end parallel do
-#endif
+    if ((.not. quiet) .and. comm_is_root(nproc_id_global)) then
+       write(*,820) " number of ion-ion pair(/atom) used for allocation of bookkeeping=", ewald%nmax_pair_bk
+       write(*,*)"==========="
+820    format(a,i6)
+    endif
 
       return
       !xxxxxxxxxxxxxx
@@ -1025,6 +933,144 @@ CONTAINS
 !
 
   end subroutine init_ewald
+
+!===================================================================================================================================
+
+  ! Rebuild the pair list once an ion has used up half of the buffer.
+  subroutine update_ewald_pairs(system,info,ewald)
+    use structures
+    use salmon_global, only: cutoff_r_buff
+    implicit none
+    type(s_dft_system)   ,intent(in)    :: system
+    type(s_parallel_info),intent(in)    :: info
+    type(s_ewald_ion_ion),intent(inout) :: ewald
+
+    if(ewald%yn_bookkeep/='y') return
+    if(all(sum((system%Rion-ewald%rion_list)**2,dim=1) <= (0.5d0*cutoff_r_buff)**2)) return
+    call build_ewald_pairs(system,info,ewald)
+
+  end subroutine update_ewald_pairs
+
+!===================================================================================================================================
+
+  ! List every ion pair within cutoff_r+cutoff_r_buff of each other.
+  subroutine build_ewald_pairs(system,info,ewald)
+    use structures
+    use salmon_global, only: NEwald,cutoff_r,cutoff_r_buff
+    implicit none
+    type(s_dft_system)   ,intent(in)    :: system
+    type(s_parallel_info),intent(in)    :: info
+    type(s_ewald_ion_ion),intent(inout) :: ewald
+    !
+    integer :: ix,iy,iz,iia,ia,ib,ipair
+    integer :: npair_bk_max, npair_bk_loc
+    integer :: nion_mg_l
+    real(8) :: rr,rab(3),r(3)
+
+    if(allocated(ewald%bk)) deallocate( ewald%bk, ewald%npair_bk )
+
+    !(check maximum number of pairs and allocate)
+    npair_bk_max = 0
+    nion_mg_l = info%nion_mg
+#ifdef USE_OPENACC
+!$acc kernels loop private(iia,ia,ix,iy,iz,ib,r,rab,rr,npair_bk_loc) reduction(max:npair_bk_max)
+#else
+!$omp parallel do private(iia,ia,ix,iy,iz,ib,r,rab,rr,npair_bk_loc) &
+!$omp             reduction(max:npair_bk_max)
+#endif
+    do iia=1,nion_mg_l
+   !do ia=1,system%nion
+       ia = info%ia_mg(iia)
+       npair_bk_loc = 0
+       do ix=-NEwald,NEwald
+       do iy=-NEwald,NEwald
+       do iz=-NEwald,NEwald
+          do ib=1,system%nion
+             if (ix**2+iy**2+iz**2 == 0 .and. ia == ib) cycle
+             r(1) = ix*system%primitive_a(1,1) + &
+                    iy*system%primitive_a(1,2) + &
+                    iz*system%primitive_a(1,3)
+             r(2) = ix*system%primitive_a(2,1) + &
+                    iy*system%primitive_a(2,2) + &
+                    iz*system%primitive_a(2,3)
+             r(3) = ix*system%primitive_a(3,1) + &
+                    iy*system%primitive_a(3,2) + &
+                    iz*system%primitive_a(3,3)
+             rab(1) = system%Rion(1,ia)-r(1) - system%Rion(1,ib)
+             rab(2) = system%Rion(2,ia)-r(2) - system%Rion(2,ib)
+             rab(3) = system%Rion(3,ia)-r(3) - system%Rion(3,ib)
+             rr = sum(rab(:)**2)
+             if(rr .le. (cutoff_r+cutoff_r_buff)**2) then
+                npair_bk_loc = npair_bk_loc + 1
+             endif
+          end do
+        end do
+        end do
+        end do
+        npair_bk_max = max(npair_bk_max,npair_bk_loc)
+      end do
+#ifdef USE_OPENACC
+!$acc end kernels loop
+#else
+!$omp end parallel do
+#endif
+
+      ewald%nmax_pair_bk = npair_bk_max
+      ewald%nmax_pair_bk = nint(ewald%nmax_pair_bk * 1.5d0)
+      allocate( ewald%bk(4,ewald%nmax_pair_bk,info%nion_mg) )
+      allocate( ewald%npair_bk(info%nion_mg) )
+
+    nion_mg_l = info%nion_mg
+#ifdef USE_OPENACC
+!$acc kernels loop private(iia,ia,ipair,ix,iy,iz,ib,r,rab,rr)
+#else
+!$omp parallel do private(iia,ia,ipair,ix,iy,iz,ib,r,rab,rr)
+#endif
+    do iia=1,nion_mg_l
+   !do ia=1,system%nion
+       ia = info%ia_mg(iia)
+       ipair = 0
+       do ix=-NEwald,NEwald
+       do iy=-NEwald,NEwald
+       do iz=-NEwald,NEwald
+          do ib=1,system%nion
+             if (ix**2+iy**2+iz**2 == 0 .and. ia == ib) cycle
+             r(1) = ix*system%primitive_a(1,1) + &
+                    iy*system%primitive_a(1,2) + &
+                    iz*system%primitive_a(1,3)
+             r(2) = ix*system%primitive_a(2,1) + &
+                    iy*system%primitive_a(2,2) + &
+                    iz*system%primitive_a(2,3)
+             r(3) = ix*system%primitive_a(3,1) + &
+                    iy*system%primitive_a(3,2) + &
+                    iz*system%primitive_a(3,3)
+             rab(1) = system%Rion(1,ia)-r(1) - system%Rion(1,ib)
+             rab(2) = system%Rion(2,ia)-r(2) - system%Rion(2,ib)
+             rab(3) = system%Rion(3,ia)-r(3) - system%Rion(3,ib)
+             rr = sum(rab(:)**2)
+             if(rr .le. (cutoff_r+cutoff_r_buff)**2) then
+                ipair = ipair + 1
+                ewald%bk(1,ipair,iia) = ix
+                ewald%bk(2,ipair,iia) = iy
+                ewald%bk(3,ipair,iia) = iz
+                ewald%bk(4,ipair,iia) = ib
+             endif
+          end do
+        end do
+        end do
+        end do
+        ewald%npair_bk(iia) = ipair
+      end do
+#ifdef USE_OPENACC
+!$acc end kernels loop
+#else
+!$omp end parallel do
+#endif
+
+    if(.not.allocated(ewald%rion_list)) allocate( ewald%rion_list(3,system%nion) )
+    ewald%rion_list = system%Rion
+
+  end subroutine build_ewald_pairs
 
 !===================================================================================================================================
 
