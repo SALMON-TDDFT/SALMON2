@@ -82,8 +82,8 @@ subroutine init_ps(lg,mg,system,info,fg,poisson,pp,ppg,Vpsl)
   hgs = system%Hgs
 
   flag_cuboid = .true.
-  if( abs(al(1,2)).ge.1d-10 .or. abs(al(1,3)).ge.1d-10.or. &
-         abs(al(2,3)).ge.1d-10 )  flag_cuboid=.false.
+  if( abs(al(1,2)).ge.1d-10 .or. abs(al(1,3)).ge.1d-10 .or. abs(al(2,3)).ge.1d-10 .or. &
+      abs(al(2,1)).ge.1d-10 .or. abs(al(3,1)).ge.1d-10 .or. abs(al(3,2)).ge.1d-10 )  flag_cuboid=.false.
 
   if( flag_cuboid ) then
      rps_max   = maxval( pp%rps(:)) + 1.5d0*maxval(hgs) + 1d-2
@@ -536,6 +536,11 @@ SUBROUTINE dealloc_init_ps(ppg)
   if (allocated(ppg%ireferred_atom)) deallocate(ppg%ireferred_atom)
   if (allocated(ppg%ilocal_nlma2ilma)) deallocate(ppg%ilocal_nlma2ilma)
   if (allocated(ppg%ilocal_nlma2ia))   deallocate(ppg%ilocal_nlma2ia)
+
+  if (allocated(ppg%v2j))    deallocate(ppg%v2j)
+  if (allocated(ppg%v2nlma)) deallocate(ppg%v2nlma)
+  if (allocated(ppg%k2ilma)) deallocate(ppg%k2ilma)
+  if (allocated(ppg%k2j))    deallocate(ppg%k2j)
   
   return
 END SUBROUTINE dealloc_init_ps
@@ -759,7 +764,7 @@ SUBROUTINE calc_Vpsl_isolated(lg,mg,system,info,pp,fg,vpsl,ppg,property)
         gd = g(1)*system%Rion(1,ia) + g(2)*system%Rion(2,ia) + g(3)*system%Rion(3,ia)
         tmp_exp = exp(-zi*gd)/system%det_A
         vtmp1(ix,iy,iz,1) = vtmp1(ix,iy,iz,1) + ( ppg%zVG_ion(ix,iy,iz,ik) - fg%coef(ix,iy,iz)*pp%zps(ik) ) *tmp_exp ! V_ion(G)
-        vtmp1(ix,iy,iz,2) = vtmp1(ix,iy,iz,2) + pp%zps(ik)*tmp_exp ! rho_ion(G)
+        vtmp1(ix,iy,iz,2) = vtmp1(ix,iy,iz,2) + pp%zps(ik)*tmp_exp/8d0 ! rho_ion(G), normalized by the doubled-box volume
       end do
       end do
       end do
@@ -1095,7 +1100,7 @@ subroutine init_uvpsi_summation(ppg,icomm_r)
     end do
   end do
 #ifdef USE_OPENACC
-!$acc end parallel
+!$acc end parallel loop
 #else
 !$omp end parallel do
 #endif
@@ -1119,7 +1124,7 @@ subroutine init_uvpsi_summation(ppg,icomm_r)
     end do
   end do
 #ifdef USE_OPENACC
-!$acc end parallel
+!$acc end parallel loop
 #else
 !$omp end parallel do
 #endif
