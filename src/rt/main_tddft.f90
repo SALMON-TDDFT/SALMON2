@@ -91,7 +91,9 @@ call print_header()
 !$acc enter data copyin(fg)
 !$acc enter data copyin(lg)
 !$acc enter data copyin(Vh, Vxc, Vpsl)
-!$acc enter data copyin(ewald, pp, ppg)
+! ewald stays unmapped: its arrays are reallocated when the pair list is rebuilt,
+! and each kernel that reads it copies the descriptor in.
+!$acc enter data copyin(pp, ppg)
 #endif
 
 call comm_sync_all
