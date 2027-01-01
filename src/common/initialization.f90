@@ -1231,7 +1231,10 @@ subroutine init_nion_div(system,lg,mg,info)
   al0(:,:) = system%primitive_a(:,:)
   if( abs(al0(1,2)).ge.1d-10 .or. &
       abs(al0(1,3)).ge.1d-10 .or. &
-      abs(al0(2,3)).ge.1d-10 )  then
+      abs(al0(2,3)).ge.1d-10 .or. &
+      abs(al0(2,1)).ge.1d-10 .or. &
+      abs(al0(3,1)).ge.1d-10 .or. &
+      abs(al0(3,2)).ge.1d-10 )  then
      flag_cuboid=.false.
   else
      flag_cuboid = .true.
