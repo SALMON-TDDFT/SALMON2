@@ -717,4 +717,39 @@ end subroutine reset_mixing_rate
 
 
 !===================================================================================================================================
+!===================================================================================================================================
+! Each group of orbitals and k-points mixes its own copy of the density, so rounding lets the copies drift apart.
+! Gives every group the mixed density of the first one.
+subroutine share_mixed_density(mg,nspin,info,rho_s,mixing)
+  use structures, only: s_rgrid, s_parallel_info, s_scalar, s_mixing
+  use communication, only: comm_bcast
+  implicit none
+  type(s_rgrid)        ,intent(in)    :: mg
+  integer              ,intent(in)    :: nspin
+  type(s_parallel_info),intent(in)    :: info
+  type(s_scalar)       ,intent(inout) :: rho_s(nspin)
+  type(s_mixing)       ,intent(inout) :: mixing
+  integer :: ix,iy,iz,is,ns
+
+  if(info%isize_ko <= 1) return
+
+  ns = mixing%num_rho_stock+1
+  do is=1,nspin
+    call comm_bcast(rho_s(is)%f,info%icomm_ko)
+!$omp parallel do private(iz,iy,ix) collapse(2)
+    do iz=mg%is(3),mg%ie(3)
+    do iy=mg%is(2),mg%ie(2)
+    do ix=mg%is(1),mg%ie(1)
+      if(nspin == 1)then
+        mixing%rho_in(ns)%f(ix,iy,iz) = rho_s(is)%f(ix,iy,iz)
+      else
+        mixing%rho_s_in(ns,is)%f(ix,iy,iz) = rho_s(is)%f(ix,iy,iz)
+      end if
+    end do
+    end do
+    end do
+  end do
+
+end subroutine share_mixed_density
+
 end module mixing_sub
