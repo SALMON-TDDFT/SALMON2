@@ -55,7 +55,7 @@ set(BLACS_FOUND FALSE)
 
 # TODO: move this stuff to separate module
 
-macro(Check_Lapack_Libraries LIBRARIES _prefix _name _flags _list _blas _threads)
+macro(Check_BLACS_Libraries LIBRARIES _prefix _name _flags _list _blas _threads)
   # This macro checks for the existence of the combination of fortran libraries
   # given by _list.  If the combination is found, this macro checks (using the
   # Check_Fortran_Function_Exists macro) whether can link against that library
@@ -170,7 +170,7 @@ if(LAPACK_FOUND AND MPI_${_check_compiler}_FOUND)
   if (BLA_VENDOR STREQUAL "Generic" OR
       BLA_VENDOR STREQUAL "All")
     if ( NOT BLACS_LIBRARIES )
-      check_lapack_libraries(
+      check_blacs_libraries(
         BLACS_LIBRARIES
         BLACS
         pcheevx
@@ -179,6 +179,23 @@ if(LAPACK_FOUND AND MPI_${_check_compiler}_FOUND)
         "${LAPACK_LIBRARIES};${MPI_${_check_compiler}_LIBRARIES}"
         ""
         )
+    endif ()
+
+    # Debian and Ubuntu provide a separately named Open MPI ScaLAPACK library.
+    if (NOT BLACS_LIBRARIES AND MPI_${_check_compiler}_COMPILER)
+      execute_process(COMMAND "${MPI_${_check_compiler}_COMPILER}" --showme:version
+                      OUTPUT_VARIABLE _scalapack_mpi_version ERROR_QUIET)
+      if (_scalapack_mpi_version MATCHES "Open MPI")
+        check_blacs_libraries(
+          BLACS_LIBRARIES
+          BLACS
+          pcheevx
+          ""
+          "scalapack-openmpi"
+          "${LAPACK_LIBRARIES};${MPI_${_check_compiler}_LIBRARIES}"
+          ""
+          )
+      endif ()
     endif ()
   endif ()
 
@@ -215,7 +232,7 @@ if(LAPACK_FOUND AND MPI_${_check_compiler}_FOUND)
 
       # First try empty lapack libs
       if (NOT ${_LIBRARIES})
-        check_lapack_libraries(
+        check_blacs_libraries(
           ${_LIBRARIES}
           BLACS
           ${BLACS_mkl_SEARCH_SYMBOL}
@@ -228,7 +245,7 @@ if(LAPACK_FOUND AND MPI_${_check_compiler}_FOUND)
       # Then try the search libs
       foreach (IT ${BLACS_SEARCH_LIBS})
         if (NOT ${_LIBRARIES})
-          check_lapack_libraries(
+          check_blacs_libraries(
             ${_LIBRARIES}
             BLACS
             ${BLACS_mkl_SEARCH_SYMBOL}
