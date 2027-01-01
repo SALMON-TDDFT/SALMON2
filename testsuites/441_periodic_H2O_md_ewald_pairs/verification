@@ -1,0 +1,151 @@
+#!/usr/bin/env python
+
+# The last step of DFT-MD must agree with a static run at the same coordinates,
+# which lists the Ewald pairs afresh. Returns 0 on success.
+
+import itertools
+import math
+import os
+import sys
+
+sys.path.insert(0, os.getcwd())
+from launcher import ATOMS, CASES, CELL, last_frame
+
+AU_ENERGY_EV = 27.21138505
+AU_LENGTH_AA = 0.52917721067
+TOL_ENERGY = 1e-6  # Ha
+TOL_FORCE = 1e-5   # Ha/bohr
+
+
+def entering_pairs(r0, r1, cutoff_r, cutoff_r_buff, inside_buffer):
+    """image pairs which start beyond cutoff_r, in or out of the buffer, and end inside"""
+    found = []
+    shifts = list(itertools.product(range(-2, 3), repeat=3))
+    for ia, ib in itertools.product(range(len(r0)), repeat=2):
+        for s in shifts:
+            d0, d1 = [math.sqrt(sum((r[ia][k] - s[k] * CELL - r[ib][k]) ** 2 for k in range(3)))
+                      for r in (r0, r1)]
+            if d0 > cutoff_r and (d0 <= cutoff_r + cutoff_r_buff) == inside_buffer and d1 < cutoff_r:
+                found.append((ia, ib, s, d0, d1))
+    return found
+
+
+def largest_move(r0, r1):
+    return max(math.sqrt(sum((a - b) ** 2 for a, b in zip(p, q))) for p, q in zip(r0, r1))
+
+
+def all_positions(path):
+    """positions (Angstrom) of every frame of a trajectory"""
+    with open(path) as f:
+        rows = [line for line in f if "#f=" in line]
+    n = len(ATOMS)
+    if not rows or len(rows) % n:
+        raise ValueError("incomplete trajectory: %s" % path)
+    r = [[float(x) for x in line.split("#v=")[0].split()[1:4]] for line in rows]
+    return [r[i:i + n] for i in range(0, len(r), n)]
+
+
+def check_run(directory):
+    with open(os.path.join(directory, "outputfile")) as f:
+        text = f.read()
+    if "end SALMON" not in text:
+        raise ValueError("%s did not finish normally" % directory)
+    if "does not converged" in text:
+        raise ValueError("SCF not converged in %s" % directory)
+
+
+def check_forces(forces):
+    if len(forces) != len(ATOMS) or any(len(f) != 3 for f in forces):
+        raise ValueError("incomplete forces")
+    if any(math.isnan(x) or math.isinf(x) for f in forces for x in f):
+        raise ValueError("forces are not finite")
+
+
+def last_step(path):
+    with open(path) as f:
+        return int([line for line in f if "step=" in line][-1].split("step=")[1].split()[0])
+
+
+def md_potential_energy(path, nt):
+    """potential energy (Ha) of the last step"""
+    with open(path) as f:
+        data = [line.split() for line in f if line.strip() and not line.startswith("#")]
+    if len(data) != nt + 1:
+        raise ValueError("%s has %d steps, expected %d" % (path, len(data) - 1, nt))
+    return float(data[-1][2]) / AU_ENERGY_EV
+
+
+def static_results(directory):
+    """total energy (Ha) and forces (Ha/bohr) of the static run"""
+    energy = None
+    with open(os.path.join(directory, "H2O_info.data")) as f:
+        for line in f:
+            if "Total energy (eV)" in line:
+                energy = float(line.split("=")[1]) / AU_ENERGY_EV
+    with open(os.path.join(directory, "outputfile")) as f:
+        lines = f.read().splitlines()
+    start = max(i for i, line in enumerate(lines) if "===== force =====" in line) + 1
+    forces = [[float(x) * AU_LENGTH_AA / AU_ENERGY_EV for x in line.split()[1:4]]
+              for line in lines[start:start + len(ATOMS)]]
+    if energy is None or len(forces) != len(ATOMS):
+        raise ValueError("energy or force missing in %s" % directory)
+    return energy, forces
+
+
+print("#" * 60)
+print("# Verification start")
+failed = False
+
+with open("run_status.txt") as f:
+    status = sorted(line.split() for line in f)
+if status != sorted([kind + case, "0"] for case in CASES for kind in ("md_", "static_")):
+    print("unexpected exit statuses: %s" % status)
+    failed = True
+
+for case in sorted(CASES):
+    p = CASES[case]
+    print("# Case (%s)" % case)
+    try:
+        r1, md_forces = last_frame(os.path.join("md_" + case, "H2O_trj.xyz"))
+        md_energy = md_potential_energy(os.path.join("md_" + case, "H2O_dft_md.data"), p["nt"])
+        energy, forces = static_results("static_" + case)
+        for directory in ("md_" + case, "static_" + case):
+            check_run(directory)
+        frames = all_positions(os.path.join("md_" + case, "H2O_trj.xyz"))
+        if len(frames) != p["nt"]:
+            raise ValueError("the trajectory has %d frames, expected %d" % (len(frames), p["nt"]))
+        check_forces(md_forces)
+        check_forces(forces)
+        if last_step(os.path.join("md_" + case, "H2O_trj.xyz")) != p["nt"]:
+            raise ValueError("the trajectory does not end at the last step")
+    except (IOError, OSError, ValueError) as error:
+        print(error)
+        failed = True
+        continue
+
+    pairs = entering_pairs([a[1] for a in ATOMS], r1, p["cutoff_r"], p["cutoff_r_buff"],
+                           case == "a")
+    print("image pairs which entered cutoff_r: %d" % len(pairs))
+    if not pairs:
+        failed = True
+    move = max(largest_move([a[1] for a in ATOMS], r) for r in frames)
+    print("Largest move of an ion: %.4f A, half the buffer: %.4f A" % (move, p["cutoff_r_buff"] / 2))
+    if (move < p["cutoff_r_buff"] / 2) != (case == "a"):
+        print("The case does not test what it should")
+        failed = True
+
+    diff_energy = md_energy - energy
+    diff_force = max(abs(a - b) for fa, fb in zip(md_forces, forces) for a, b in zip(fa, fb))
+    print("Potential energy: MD %.10f static %.10f diff %.3e Ha" % (md_energy, energy, diff_energy))
+    print("Largest force difference: %.3e Ha/bohr" % diff_force)
+    if not abs(diff_energy) <= TOL_ENERGY:
+        print("Mismatch of energy (> %.1e)" % TOL_ENERGY)
+        failed = True
+    if not diff_force <= TOL_FORCE:
+        print("Mismatch of force (> %.1e)" % TOL_FORCE)
+        failed = True
+
+print("# Verification end")
+print("#" * 60)
+
+sys.exit(-1 if failed else 0)
