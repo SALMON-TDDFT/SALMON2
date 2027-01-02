@@ -73,6 +73,11 @@ include_directories(${CMAKE_BINARY_DIR})
 include(${CMAKE_SOURCE_DIR}/cmakefiles/check_compiler_features.cmake)
 
 
+# The serial communication module has no device routines, and the batched-GEMM code calls MPI directly.
+if(USE_OPENACC AND NOT USE_MPI)
+  message(FATAL_ERROR "A GPU build requires USE_MPI=ON")
+endif()
+
 if(USE_HSE AND USE_OPENACC)
   message(FATAL_ERROR "Native HSE requires a CPU build; use USE_HSE=OFF for accelerators")
 endif()
