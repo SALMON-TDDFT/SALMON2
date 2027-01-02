@@ -119,6 +119,9 @@ subroutine update_density_and_potential(lg,mg,system,info,stencil,xc_func,pp,ppn
   case default
     stop 'Invalid method_mixing. Specify any one of "simple" or "broyden" or "pulay" for method_mixing.'
   end select
+  if(yn_dc=='n' .and. (method_mixing=='simple' .or. method_mixing=='broyden' .or. method_mixing=='pulay')) then
+    call share_mixed_density(mg,system%nspin,info,rho_s,mixing)
+  end if
 
   rho%f = 0d0
   do j=1,system%nspin

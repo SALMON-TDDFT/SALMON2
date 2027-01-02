@@ -256,6 +256,8 @@ DFT_Iteration : do iter=Miter+1,nscf
 
    if(yn_dc=='n') then
      call convergence_check(lg,mg,system,info,rho,V_local)
+     ! Each group sums its own residual; rounding must not let only some of them leave the loop.
+     call comm_bcast(sum1,info%icomm_ko)
    else
    ! DC method
      call convergence_check(dc%lg_tot,dc%mg_tot,dc%system_tot,dc%info_tot,dc%rho_tot,dc%vloc_tot)
