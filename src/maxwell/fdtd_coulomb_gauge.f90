@@ -76,7 +76,7 @@ subroutine fdtd_singlescale(itt,lg,mg,system,info,rho,Vh,j_e,srg_scalar,Ac,div_A
     fw%curr(ix,iy,iz,1:3) = vec_je + rho_t * fw%vec_Ac_m(1,ix,iy,iz,1:3) ! curr(t): electron number current density
     wrk = wrk + fw%curr(ix,iy,iz,1:3)
 
-    fw%box(ix,iy,iz) = Vh%f(ix,iy,iz) ! Vh(t+dt/2)
+    fw%box1(ix,iy,iz) = Vh%f(ix,iy,iz) ! Vh(t+dt/2)
   end do
   end do
   end do
