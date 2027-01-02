@@ -73,6 +73,7 @@ module salmon_pp
     allocate(pp%num_orb(nelem)); pp%num_orb=0
     allocate(pp%has_rho_pp(nelem)); pp%has_rho_pp=.false.
     allocate(pp%has_wf_pp(nelem)); pp%has_wf_pp=.false.
+    allocate(pp%has_pseudo_wf(nelem)); pp%has_pseudo_wf=.false.
     allocate(pp%has_proj_pp(nelem)); pp%has_proj_pp=.false.
 
     if (comm_is_root(nproc_id_global)) then
@@ -265,6 +266,8 @@ module salmon_pp
     pp%vpp=0d0; pp%upp=0d0
     allocate(pp%dvpp(0:nrmax0,0:2*lmax0+2),pp%dupp(0:nrmax0,0:2*lmax0+1))
     allocate(pp%vpp_f(0:nrmax0,0:2*lmax0+2,nelem),pp%upp_f(0:nrmax0,0:2*lmax0+1,nelem))
+    allocate(pp%pseudo_wf_eigval(0:2*lmax0+1,nelem)); pp%pseudo_wf_eigval=0d0
+    allocate(pp%pseudo_wf_occup(0:2*lmax0+1,nelem)); pp%pseudo_wf_occup=0d0
 
     allocate( pp%anorm_so(0:2*lmax+1,nelem) ); pp%anorm_so=0.0d0
     allocate( pp%inorm_so(0:2*lmax+1,nelem) ); pp%inorm_so=0
@@ -276,6 +279,7 @@ module salmon_pp
     allocate( pp%nrps_ao(1:nelem) ); pp%nrps_ao=0
     allocate( pp%rps_ao(1:nelem) ); pp%rps_ao=0.0d0
     allocate( pp%upptbl_ao(nrmax,0:2*lmax+1,nelem) ); pp%upptbl_ao=0.0d0
+    allocate( pp%upptbl_ao_l(nrmax,0:lmax,nelem) ); pp%upptbl_ao_l=0.0d0
     allocate( pp%dupptbl_ao(nrmax,0:2*lmax+1,nelem) ); pp%dupptbl_ao=0.0d0
   
     pp%flag_nlcc=flag_nlcc
@@ -384,6 +388,8 @@ module salmon_pp
     real(8) :: r, rc, r1, r2, r3, u, v, w
     real(8) :: ratio1, ratio2
     logical :: flag_cuboid
+    integer :: kg(3)
+    real(8) :: dR0(3)
     real(8) :: rho_nlcc_tmp(rg%is(1):rg%ie(1), rg%is(2):rg%ie(2), rg%is(3):rg%ie(3))
     real(8) :: tau_nlcc_tmp(rg%is(1):rg%ie(1), rg%is(2):rg%ie(2), rg%is(3):rg%ie(3))
     call nvtxStartRange('calc_nlcc', __LINE__)
@@ -432,6 +438,19 @@ module salmon_pp
         abs(sys%primitive_a(3,1)).ge.1d-10 .or.  &
         abs(sys%primitive_a(3,2)).ge.1d-10 )  flag_cuboid=.false.
 
+    ! Isolated cells: the walk below uses (j-1)h, but the grid coordinate (lg%coordinate) is
+    ! (j-1/2)h on even axes and j*h on odd axes. Shift each atom by that origin offset so the
+    ! core sits where the local and nonlocal potentials put it.
+    dR0 = 0d0
+    if (iperiodic == 0) then
+      if (.not. allocated(rg%is_all) .or. .not. allocated(rg%ie_all)) stop "grid extent unknown (calc_nlcc@salmon_pp.f90)"
+      do i=1,3
+        kg(i) = minval(rg%is_all(i,:)) + maxval(rg%ie_all(i,:))
+      end do
+      dR0 = dble(2-kg) * 0.5d0 * sys%hgs
+      if (.not. flag_cuboid) dR0 = matmul(sys%rmatrix_a, dR0)
+    end if
+
 
 !$omp parallel do &
 !$omp   private(a,ik,rc,i,i1,i2,i3,j1,j2,j3,u,v,w,r1,r2,r3,r,ir,intr,ratio1,ratio2,Rion_repr) &
@@ -459,6 +478,7 @@ module salmon_pp
                        + i1 * sys%primitive_a(1:3, 1)        &
                        + i2 * sys%primitive_a(1:3, 2)        &
                        + i3 * sys%primitive_a(1:3, 3)
+        if (iperiodic == 0) Rion_repr(1:3) = Rion_repr(1:3) - dR0(1:3)
 
         do j1 = rg%is(1), rg%ie(1)
            u = (j1-1) * sys%hgs(1)
