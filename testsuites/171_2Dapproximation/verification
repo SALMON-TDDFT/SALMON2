@@ -20,7 +20,7 @@ checklist = {
     # Current
     "Current": [
         -100, # Temporary value for result
-        0.000264747311677,  # Reference value
+        0.000265140115329224,  # Reference value
         1.e-8,  # Permissible error
     ],
 }

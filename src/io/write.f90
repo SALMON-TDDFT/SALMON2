@@ -1473,9 +1473,10 @@ contains
     character(100) :: file_gs_info
 
     file_gs_info = trim(base_directory)//trim(sysname)//"_info.data"
-    fh = open_filehandle(trim(file_gs_info))
 
     if(comm_is_root(nproc_id_global)) then
+
+       fh = open_filehandle(trim(file_gs_info))
 
        write(fh,*) "Total number of iteration = ", Miter
        write(fh,*)
@@ -1600,6 +1601,7 @@ contains
 !===================================================================================================================================
 
   subroutine write_dos(system,energy)
+    ! wspin: occupancy per orbital; with spin-orbit each spinor is stored in both spin columns.
     use structures
     use math_constants, only: pi
     use parallelization, only: nproc_id_global
@@ -1614,7 +1616,7 @@ contains
     !
     integer :: iob,iik,is
     real(8) :: dos_l(1:out_dos_nenergy,system%nspin)
-    real(8) :: fk,ww,dw
+    real(8) :: fk,ww,dw,wspin
     integer :: iw,index_vbm
     real(8) :: ene_min,ene_max,eshift
     character(100) :: filename
@@ -1639,6 +1641,14 @@ contains
     out_dos_end = min(out_dos_end,ene_max+0.25d0*(ene_max-ene_min)-eshift)
     dw=(out_dos_end-out_dos_start)/dble(out_dos_nenergy-1)
 
+    if(yn_spinorbit=='y') then
+      wspin = 0.5d0
+    else if(system%nspin==2) then
+      wspin = 1.d0
+    else
+      wspin = 2.d0
+    end if
+
     dos_l = 0.d0
 
     do is=1,system%nspin
@@ -1646,13 +1656,13 @@ contains
     do iob=1,system%no
       select case (out_dos_function)
       case('lorentzian')
-        fk=2.d0*out_dos_width/pi
+        fk=wspin*out_dos_width/pi
         do iw=1,out_dos_nenergy
           ww=out_dos_start+dble(iw-1)*dw+eshift-energy%esp(iob,iik,is)
           dos_l(iw,is)=dos_l(iw,is)+system%wtk(iik)*fk/(ww**2+out_dos_width**2)
         end do
       case('gaussian')
-        fk=2.d0/(sqrt(2.d0*pi)*out_dos_width)
+        fk=wspin/(sqrt(2.d0*pi)*out_dos_width)
         do iw=1,out_dos_nenergy
           ww=out_dos_start+dble(iw-1)*dw+eshift-energy%esp(iob,iik,is)
           dos_l(iw,is)=dos_l(iw,is)+system%wtk(iik)*fk*exp(-(0.5d0/out_dos_width**2)*ww**2)
@@ -1685,6 +1695,7 @@ contains
 !===================================================================================================================================
   
   subroutine write_pdos(lg,mg,system,info,pp,energy,tpsi)
+    ! wspin: occupancy per orbital (spin-orbit: spinor components are summed over ispin).
     use structures
     use math_constants      ,only: pi,zi
     use salmon_math         ,only: ylm
@@ -1713,12 +1724,12 @@ contains
     real(8) :: xx,yy,zz
     real(8) :: xxxx,yyyy,zzzz,rinv
     integer :: lm
-    real(8) :: rbox_pdos(25,natom)
-    real(8) :: rbox_pdos2(25,natom)
+    complex(8) :: rbox_pdos(25,natom)
+    complex(8) :: rbox_pdos2(25,natom)
     real(8) :: pdos_l_tmp(out_dos_nenergy,0:4,natom)
     real(8) :: pdos_l(out_dos_nenergy,0:4,natom)
     character(100) :: Outfile
-    real(8) :: fk,ww,dw
+    real(8) :: fk,ww,dw,wspin
     integer :: iw,index_vbm
     real(8) :: ene_min,ene_max,eshift
     character(20) :: fileNumber
@@ -1748,6 +1759,12 @@ contains
     out_dos_end = min(out_dos_end,ene_max+0.25d0*(ene_max-ene_min)-eshift)
     dw=(out_dos_end-out_dos_start)/dble(out_dos_nenergy-1)
 
+    if(system%nspin==2) then
+      wspin = 1.d0
+    else
+      wspin = 2.d0
+    end if
+
     pdos_l_tmp=0.d0
 
     do ispin=1,system%nspin
@@ -1771,10 +1788,12 @@ contains
               yyyy=yy*rinv
               zzzz=zz*rinv
               call bisection(rr,intr,ikoa,pp%nrmax,pp%rad)
-              if(intr==1) intr=2
-              ratio1=(rr-pp%rad(intr,ikoa))/(pp%rad(intr+1,ikoa)-pp%rad(intr,ikoa)) ; ratio2=1.d0-ratio1
-              phi_r= ratio1*pp%upp_f(intr,pp%lref(ikoa),ikoa)/rr**(pp%lref(ikoa)+1)*sqrt((2*pp%lref(ikoa)+1)/(4*Pi)) +  &
-                     ratio2*pp%upp_f(intr-1,pp%lref(ikoa),ikoa)/rr**(pp%lref(ikoa)+1)*sqrt((2*pp%lref(ikoa)+1)/(4*Pi))
+              if(intr<=1) then
+                phi_r= pp%upp_f(1,L,ikoa)/pp%rad(2,ikoa)*sqrt((2*L+1)/(4*Pi))
+              else
+                ratio1=(rr-pp%rad(intr,ikoa))/(pp%rad(intr+1,ikoa)-pp%rad(intr,ikoa)) ; ratio2=1.d0-ratio1
+                phi_r= ( ratio1*pp%upp_f(intr,L,ikoa) + ratio2*pp%upp_f(intr-1,L,ikoa) )/rr*sqrt((2*L+1)/(4*Pi))
+              end if
                                             !Be carefull for upp(i,l)/vpp(i,l) reffering rad(i+1) as coordinate
               if(allocated(tpsi%rwf)) then
                 rbox_pdos(lm,iatom)=rbox_pdos(lm,iatom)+tpsi%rwf(ix,iy,iz,ispin,iob,iik,1)*phi_r*Ylm(xxxx,yyyy,zzzz,L,m)*system%Hvol
@@ -1794,18 +1813,18 @@ contains
           do lm=L**2+1,(L+1)**2
             select case (out_dos_function)
             case('lorentzian')
-              fk=2.d0*out_dos_width/pi
+              fk=wspin*out_dos_width/pi
               do iw=1,out_dos_nenergy
                 ww=out_dos_start+dble(iw-1)*dw+eshift-energy%esp(iob,iik,ispin)
                 pdos_l_tmp(iw,L,iatom)=pdos_l_tmp(iw,L,iatom)  &
-                  +abs(rbox_pdos2(lm,iatom))**2*fk/(ww**2+out_dos_width**2)
+                  +system%wtk(iik)*abs(rbox_pdos2(lm,iatom))**2*fk/(ww**2+out_dos_width**2)
               end do
             case('gaussian')
-              fk=2.d0/(sqrt(2.d0*pi)*out_dos_width)
+              fk=wspin/(sqrt(2.d0*pi)*out_dos_width)
               do iw=1,out_dos_nenergy
                 ww=out_dos_start+dble(iw-1)*dw+eshift-energy%esp(iob,iik,ispin)
                 pdos_l_tmp(iw,L,iatom)=pdos_l_tmp(iw,L,iatom)  &
-                  +abs(rbox_pdos2(lm,iatom))**2*fk*exp(-(0.5d0/out_dos_width**2)*ww**2)
+                  +system%wtk(iik)*abs(rbox_pdos2(lm,iatom))**2*fk*exp(-(0.5d0/out_dos_width**2)*ww**2)
               end do
             end select
           end do
@@ -2458,7 +2477,7 @@ contains
 
 !===================================================================================================================================
 
-  subroutine write_rt_spin(itt,ofl,system,lg,mg,info,stencil,ppg,psi)
+  subroutine write_rt_spin(itt,ofl,system,lg,mg,info,stencil,srg,ppg,psi)
     use structures
     use communication, only: comm_is_root
     use parallelization, only: nproc_id_global
@@ -2476,8 +2495,9 @@ contains
     type(s_rgrid)           ,intent(in) :: lg,mg
     type(s_parallel_info)   ,intent(in) :: info
     type(s_stencil)         ,intent(in) :: stencil
+    type(s_sendrecv_grid)               :: srg
     type(s_pp_grid)         ,intent(in) :: ppg
-    type(s_orbital)         ,intent(in) :: psi
+    type(s_orbital)                     :: psi
     !
     integer ik,io,i
     real(8) :: m(3),mag_orb(3,system%no,system%nk),spin_curr(3,0:3)
@@ -2497,7 +2517,7 @@ contains
     if(yn_out_mag_decomposed_rt=='y') call calc_magnetization_decomposed(system,mg,info,psi,mag_orb)
     if(yn_out_mag_micro_rt=='y') call calc_magnetization_micro(mg,m_micro)
 
-    call calc_spin_current(system,mg,stencil,info,psi,ppg,spin_curr_micro,spin_curr_band)
+    call calc_spin_current(system,mg,stencil,info,srg,psi,ppg,spin_curr_micro,spin_curr_band)
     
     spin_curr = 0d0
     do ik=1,system%nk
