@@ -1,0 +1,6 @@
+create_test()
+set_tests_properties(run_dc_refuse_norm_pot PROPERTIES FIXTURES_SETUP run_dc_refuse_norm_pot RUN_SERIAL TRUE WILL_FAIL TRUE)
+set_tests_properties(prep_dc_refuse_norm_pot PROPERTIES RUN_SERIAL TRUE)
+set_tests_properties(run_dc_refuse_norm_pot PROPERTIES FIXTURES_REQUIRED "setup_dc_refuse_norm_pot")
+set_tests_properties(verify_dc_refuse_norm_pot PROPERTIES FAIL_REGULAR_EXPRESSION "FAIL")
+set_tests_properties(verify_dc_refuse_norm_pot PROPERTIES FIXTURES_REQUIRED "setup_dc_refuse_norm_pot;run_dc_refuse_norm_pot")
