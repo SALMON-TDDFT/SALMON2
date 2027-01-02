@@ -157,7 +157,7 @@ contains
       end do
       end do
 #ifdef USE_OPENACC
-!$acc end kernels
+!$acc end kernels loop
 #else
 !$omp end parallel do
 #endif
@@ -429,7 +429,7 @@ contains
       end do
       end do
 #ifdef USE_OPENACC
-!$acc end kernels
+!$acc end kernels loop
 #else
 !$omp end parallel do
 #endif
@@ -481,7 +481,7 @@ contains
     end do
     end do
 #ifdef USE_OPENACC
-!$acc end kernels
+!$acc end kernels loop
 #else
 !$omp end parallel do
 #endif
@@ -1687,7 +1687,7 @@ contains
       endif
 
       if (present(eexc)) then
-        eexc = eexc + reshape(exc_tmp_1d, (/nx, ny, nz/)) * rho
+        eexc = eexc + reshape(exc_tmp_1d * rho_1d, (/nx, ny, nz/))
       endif
 
       if (present(vxc)) then

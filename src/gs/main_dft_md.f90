@@ -152,6 +152,7 @@ MD_Loop : do it=1,nt
    call time_evolution_step_md_part1(it,system,md)
 
    call update_pseudo_rt(it,info,system,lg,mg,poisson,fg,pp,ppg,ppn,Vpsl)
+   call update_ewald_pairs(system,info,ewald)
 
    !-------------- SCF Iteration ----------------
    !Iteration loop for SCF (DFT_Iteration)
