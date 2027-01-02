@@ -62,6 +62,7 @@ if (USE_OPENACC)
 else () 
 ### Testsuites for CPU ###
   add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/101_C2H2_gs")
+  add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/dc_refuse_norm_pot")
   add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/102_C2H2_rt_response")
   add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/103_C2H2_rt_pulse")
   add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/104_C2H2_gs_op")

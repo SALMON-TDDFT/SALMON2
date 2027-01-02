@@ -1,0 +1,20 @@
+#!/usr/bin/env python
+
+# convergence='norm_pot_dng' with yn_dc='y' stops with its own message before any SCF step.
+import sys
+
+
+try:
+    out = open("outputfile").read()
+except IOError as e:
+    print("Cannot read outputfile: %s" % e)
+    sys.exit(1)
+for token in ("DC method (yn_dc=y): convergence=norm_pot and norm_pot_dng are not supported",):
+    if token not in out:
+        print("FAIL: expected %r in outputfile" % token)
+        sys.exit(1)
+for token in ("iter and int_x|rho_i(x)-rho_i-1(x)|dx/nelec", "#GS converged at", "end SALMON"):
+    if token in out:
+        print("FAIL: the run went past the refusal (%r)" % token)
+        sys.exit(1)
+print("PASS")

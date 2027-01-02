@@ -3186,6 +3186,9 @@ contains
       if(yn_restart=='y') stop "DC method (yn_dc=y): yn_restart=y is not supported."
       if(nscf_init_mix_zero.gt.1) stop "DC method (yn_dc=y): nscf_init_mix_zero is not supported."
       if(yn_jm=='y') stop "DC method (yn_dc=y): yn_jm=y is not supported."
+      ! The local potential exists on the fragments only, not on the total grid where the residual is taken.
+      if(convergence=='norm_pot' .or. convergence=='norm_pot_dng') &
+      & error stop "DC method (yn_dc=y): convergence=norm_pot and norm_pot_dng are not supported."
       if(base_directory /= './') stop "DC method (yn_dc=y): base_directory must be default."
       if(write_gs_restart_data /= 'no') then
         if (comm_is_root(nproc_id_global)) then
