@@ -74,6 +74,7 @@ contains
 
 ! wrapper for calc_xc
   subroutine exchange_correlation(system, xc_func, mg, srg_scalar, srg, rho_s, pp, ppn, info, spsi, stencil, Vxc, E_xc, eexc)
+    ! Partial core (NLCC): n, grad n and Laplacian include rho_nlcc; tau is valence-only.
 #ifdef USE_HSE
     use hse_native, only: hse_refresh,hse_enabled,hse_exchange_energy
 #endif
@@ -248,6 +249,19 @@ contains
       enddo
       enddo
 !$omp end parallel do
+#ifndef SALMON_DEBUG_NEGLECT_NLCC
+      if (allocated(ppn%rho_nlcc)) then
+!$omp parallel do collapse(2) private(ix,iy,iz)
+        do iz=mg%is(3),mg%ie(3)
+        do iy=mg%is(2),mg%ie(2)
+        do ix=mg%is(1),mg%ie(1)
+          rhd(ix,iy,iz)=rhd(ix,iy,iz)+ppn%rho_nlcc(ix,iy,iz)
+        enddo
+        enddo
+        enddo
+!$omp end parallel do
+      end if
+#endif
 
       if(info%if_divide_rspace) call update_overlap_real8(srg_scalar, mg, rhd)
       call calc_gradient_field(mg,stencil%coef_nab,system%rmatrix_B,rhd,grho)
@@ -324,7 +338,8 @@ contains
 !      if(nspin==2) stop "error: GGA or metaGGA & spin/='unpolarized'"
       if(nspin==1)then
         call calc_xc(xc_func, pp, rho=rho_tmp, eexc=eexc_tmp, vxc=vxc_tmp, rdedd=rdedd_tmp , grho=delr, & 
-               &     rlrho=lrho, tau=tau, rj=j, rho_nlcc=ppn%rho_nlcc, payload=system%xc_payload)
+               &     rlrho=lrho, tau=tau, rj=j, rho_nlcc=ppn%rho_nlcc, payload=system%xc_payload, &
+               &     icomm=info%icomm_r)
       elseif(nspin==2)then
 !!!!!   Currently, only gga is working  !!!!!!!!!!!!!!!!!
         call calc_xc(xc_func, pp, rho_s=rho_s_tmp, grho_s=delr_s, & 
@@ -1023,6 +1038,8 @@ contains
       case (XC_FAMILY_GGA)
         xc%use_gradient = .true.
       case ( XC_FAMILY_MGGA)
+        print '(A, A)', "libxc meta-GGA is not available (use xc='r2scan' or 'tbmbj'):", trim(libxc_name)
+        stop
         xc%use_gradient = .true.
         xc%use_laplacian = .true.
         xc%use_kinetic_energy = .true.
@@ -1059,7 +1076,7 @@ contains
 
   subroutine calc_xc(xc, pp, rho, rho_s, exc, eexc, vxc, vxc_s, rdedd, rdedd_s, &
       & grho, grho_s, rlrho, rlrho_s, tau, tau_s, rj, rj_s, &
-      & rho_nlcc, payload, &
+      & rho_nlcc, payload, icomm, &
       & nd, ifdx, ifdy, ifdz, nabx, naby, nabz)
 !      & nd, ifdx, ifdy, ifdz, nabx, naby, nabz, Hxyz, aLxyz)
     use structures, only: s_pp_info
@@ -1089,6 +1106,7 @@ contains
     real(8), intent(out),optional :: rdedd_s(:, :, :, :, :)
     ! Operator part of Vxc, filled by a functional that depends on the kinetic-energy density.
     type(s_xc_operator_payload), intent(inout), optional :: payload
+    integer, intent(in), optional :: icomm
 
     !===============================================================
     ! NOTE:
@@ -1475,7 +1493,7 @@ contains
       j_s_1d = reshape(rj(:, :, :, :), (/nl, 3/)) * 0.5
 
       !call exc_cor_tbmbj(nl, rho_1d, rho_s_1d,  grho_s_1d, rlrho_s_1d, tau_s_1d, j_s_1d, xc%cval, eexc_1d, vexc_1d, Hxyz, aLxyz)
-      call exc_cor_tbmbj(nl, rho_1d, rho_s_1d,  grho_s_1d, rlrho_s_1d, tau_s_1d, j_s_1d, xc%cval, eexc_1d, vexc_1d)
+      call exc_cor_tbmbj(nl, rho_1d, rho_s_1d,  grho_s_1d, rlrho_s_1d, tau_s_1d, j_s_1d, xc%cval, eexc_1d, vexc_1d, icomm)
 
       if (present(vxc)) then
         vxc = vxc + reshape(vexc_1d, (/nx, ny, nz/))
@@ -1520,8 +1538,6 @@ contains
       allocate(rho_1d(nl), rho_s_1d(nl), grho_norm_1d(nl), tau_s_1d(nl), &
                eexc_1d(nl), vexc_1d(nl), vtau_1d(nl), vgrad_1d(nl))
 
-      ! Partial core (NLCC): n includes core density; |grad n| and tau remain
-      ! valence-only, matching existing convention.
       rho_1d = reshape(rho, (/nl/))
 #ifndef SALMON_DEBUG_NEGLECT_NLCC
       if (present(rho_nlcc)) then
@@ -1675,7 +1691,7 @@ contains
       endif
 
       if (present(eexc)) then
-        eexc = eexc + reshape(exc_tmp_1d, (/nx, ny, nz/)) * rho
+        eexc = eexc + reshape(exc_tmp_1d * rho_1d, (/nx, ny, nz/))
       endif
 
       if (present(vxc)) then

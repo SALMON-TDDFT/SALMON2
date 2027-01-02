@@ -162,7 +162,7 @@ subroutine calc_current_bloch(sbe, gs, Ac, jmat, icomm)
                             if(nb /= ib .and. nb /= jb) then
                                 if(abs(gs%delta_omega(ib, nb, ik))> 1.d-3 .and. &
                                    abs(gs%delta_omega(jb, nb, ik))> 1.d-3)then
-                                    tmp1(idir) = tmp1(idir) + gs%kweight(ik) * &
+                                    tmp1(idir) = tmp1(idir) - gs%kweight(ik) * &
                                         sbe%rho(nb, nb, ik) / &
                                         gs%delta_omega(ib, nb, ik) / &
                                         gs%delta_omega(jb, nb, ik) * &
@@ -173,7 +173,7 @@ subroutine calc_current_bloch(sbe, gs, Ac, jmat, icomm)
                         end do
                         if(nb /= ib) then
                             if(abs(gs%delta_omega(ib, nb, ik))> 1.d-3)then
-                                tmp1(idir) = tmp1(idir) - gs%kweight(ik) * &
+                                tmp1(idir) = tmp1(idir) + gs%kweight(ik) * &
                                     sbe%rho(nb, nb, ik) * &
                                     (2.d0 * pnn_Ac * dble(pni(idir) * pin_Ac) + &
                                     pnn(idir)*abs(pni_Ac)**2) / &
@@ -249,7 +249,7 @@ subroutine calc_current_bloch(sbe, gs, Ac, jmat, icomm)
                     if(abs(gs%delta_omega(ib, nb, ik))> 1.d-3 .and. &
                        abs(gs%delta_omega(jb, nb, ik))> 1.d-3 .and. &
                        abs(gs%delta_omega(kb, nb, ik))> 1.d-3)then
-                      tmp1(idir) = tmp1(idir) - gs%kweight(ik) * &
+                      tmp1(idir) = tmp1(idir) + gs%kweight(ik) * &
                                    sbe%rho(nb, nb, ik) / &
                                    gs%delta_omega(ib, nb, ik) / &
                                    gs%delta_omega(jb, nb, ik) / &
@@ -264,7 +264,7 @@ subroutine calc_current_bloch(sbe, gs, Ac, jmat, icomm)
                 if(nb /= ib .and. nb /= jb) then
                   if(abs(gs%delta_omega(ib, nb, ik))> 1.d-3 .and. &
                      abs(gs%delta_omega(jb, nb, ik))> 1.d-3)then
-                    tmp1(idir) = tmp1(idir) + gs%kweight(ik) * &
+                    tmp1(idir) = tmp1(idir) - gs%kweight(ik) * &
                                  sbe%rho(nb, nb, ik) * &
                                  (gs%delta_omega(ib, nb, ik) + gs%delta_omega(jb, nb, ik)) / &
                                  2.d0 / &
@@ -316,7 +316,7 @@ subroutine calc_current_bloch(sbe, gs, Ac, jmat, icomm)
                 end if
               end if
             end do
-            tmp1(idir) = tmp1(idir) - gs%kweight(ik) * sbe%rho(nb, nb, ik) * pnn_Ac * sum1(idir)
+            tmp1(idir) = tmp1(idir) + gs%kweight(ik) * sbe%rho(nb, nb, ik) * pnn_Ac * sum1(idir)
           end do
         end do
       end do
@@ -666,16 +666,14 @@ subroutine dt_evolve_bloch_lg(sbe, gs, E, bj_am, dt, icomm)
       end if
     else
     ! qnm (off-diagonal part)
-      sbe%dqnm_stock(ib, jb, ik, am_s) = - sbe%qnm(ib, jb, ik)/t_2
+      sbe%dqnm_stock(ib, jb, ik, am_s) = - sbe%qnm(ib, jb, ik)/t_2 &
+        & - zi * gs%delta_omega(ib, jb, ik) * sbe%qnm(ib, jb, ik)
       if(abs_E >= 1.d-13) then
         sbe%dqnm_stock(ib, jb, ik, am_s) = &
           & sbe%dqnm_stock(ib, jb, ik, am_s) + &
           & E(1) * sbe%grad_qnm(ib, jb, 1, ik) + &
           & E(2) * sbe%grad_qnm(ib, jb, 2, ik) + &
           & E(3) * sbe%grad_qnm(ib, jb, 3, ik)
-        sbe%dqnm_stock(ib, jb, ik, am_s) = &
-          & sbe%dqnm_stock(ib, jb, ik, am_s) - &
-          & zi * gs%delta_omega(ib, jb, ik) * sbe%qnm(ib, jb, ik)
         sbe%dqnm_stock(ib, jb, ik, am_s) = &
           & sbe%dqnm_stock(ib, jb, ik, am_s) - &
           & zi * (E(1) * shift_vector(1) + &
@@ -729,6 +727,8 @@ subroutine dt_evolve_bloch_lg(sbe, gs, E, bj_am, dt, icomm)
 end subroutine dt_evolve_bloch_lg
 
 subroutine calc_current_bloch_lg(sbe, gs, jmat, icomm)
+    ! Jm = (1/V) sum_k Tr[rho v] with v_ij = i (e_i - e_j) d_ij, d = Berry connection;
+    ! same sign convention as calc_current_bloch (velocity gauge).
     implicit none
     type(s_sbe_bloch_solver), intent(in) :: sbe
     type(s_sbe_gs_info), intent(in) :: gs
@@ -752,7 +752,7 @@ subroutine calc_current_bloch_lg(sbe, gs, jmat, icomm)
             tmp1(jj) = tmp1(jj) + gs%grad_k_eigen(ib, jj, ik) *  &
                                & dble(sbe%qnm_new(ib, ib, ik)) * gs%kweight(ik)
         else
-            tmp1(jj) = tmp1(jj) + gs%delta_omega(ib, jb, ik) * &
+            tmp1(jj) = tmp1(jj) - gs%delta_omega(ib, jb, ik) * &
                                & abs(sbe%dnm_i(ib, jb, jj, ik)) * &
                                & aimag(sbe%qnm_new(jb, ib, ik)) * gs%kweight(ik)
         end if
@@ -762,7 +762,7 @@ subroutine calc_current_bloch_lg(sbe, gs, jmat, icomm)
     end do
 
     call comm_summation(tmp1, tmp, 3, icomm)
-    jmat(:) = -dble(tmp(:)) / sum(gs%kweight(:)) / gs%volume
+    jmat(:) = dble(tmp(:)) / sum(gs%kweight(:)) / gs%volume
 
 end subroutine calc_current_bloch_lg
 
